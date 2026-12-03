@@ -8,11 +8,31 @@ app = typer.Typer(help="MiniFlow: a tiny durable workflow engine.")
 from pathlib import Path
 from .workspace import create_run_workspace
 from .storage import StateStore
+import signal
+import threading
+
+from .cancel import watch_for_cancel
+from .models import JobState
 
 @app.callback()
 def main() -> None:
     """MiniFlow CLI."""
 
+def _install_sigint(scheduler):
+    """First Ctrl+C = graceful cancel. Returns the previous handler to restore."""
+    def handler(signum, frame):
+        if scheduler.cancel_event.is_set():
+            typer.echo("Already cancelling, please wait for containers to stop...")
+            return
+        typer.echo("\nCancelling... stopping containers.")
+        # Run set() in another thread: calling it inside a signal handler could
+        # deadlock if the main thread is holding the Event's internal lock.
+        threading.Thread(target=scheduler.cancel, daemon=True).start()
+
+    try:
+        return signal.signal(signal.SIGINT, handler)
+    except ValueError:            # not the main thread (e.g. some test runners)
+        return None
 
 @app.command()
 def validate(path: str) -> None:
@@ -67,6 +87,24 @@ def status(
                        f"exit={a['exit_code']}  {a['message'] or ''}")
 
 @app.command()
+def cancel(
+    run_id: str,
+    runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run data lives"),
+) -> None:
+    """Ask a running workflow to stop."""
+    store = StateStore(Path(runs_dir) / "miniflow.db")
+    if store.get_run(run_id) is None:
+        typer.secho(f"✗ Unknown run: {run_id}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    if store.request_cancel(run_id):
+        typer.echo("Cancel requested. The running engine will stop the jobs and clean up.")
+        typer.echo(f"Check progress: miniflow status {run_id}")
+    else:
+        status = store.get_run(run_id)["status"]
+        typer.echo(f"Run is already {status}; too late to cancel.")
+
+@app.command()
 def run(
     path: str,
     max_concurrency: int = typer.Option(
@@ -95,7 +133,15 @@ def run(
     typer.echo(f"Run ID: {run_id}\nWorkspace: {workspace}\n")
     scheduler = Scheduler.from_workflow(
         workflow, max_concurrency=max_concurrency, recorder=store.recorder(run_id))
-    scheduler.run(DockerJobExecutor(workspace=str(workspace)))
+    stop_watch = threading.Event()
+    watch_for_cancel(Path(runs_dir) / "miniflow.db", run_id, scheduler, stop_watch)
+    previous = _install_sigint(scheduler)
+    try:
+        scheduler.run(DockerJobExecutor(workspace=str(workspace)))
+    finally:
+        stop_watch.set()
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
 
     typer.echo(f"Workflow: {workflow.name}  (max concurrency {max_concurrency})\n")
     for name in workflow.jobs:
@@ -114,8 +160,8 @@ def run(
         if result and result.stderr.strip():
             typer.echo(f"    stderr: {result.stderr.strip()}")
 
-    typer.echo("\nTimeline:")
-    typer.echo(format_timeline(scheduler.timeline))
-
+    if JobState.CANCELLED in scheduler.state.values():
+        typer.secho("\nRun CANCELLED", fg=typer.colors.YELLOW)
+        raise typer.Exit(code=2)
     if any(s.value == "FAILED" for s in scheduler.state.values()):
         raise typer.Exit(code=1)
