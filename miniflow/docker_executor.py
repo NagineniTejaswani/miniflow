@@ -58,17 +58,23 @@ class DockerExecutor:
                 self._client = docker.from_env()
         return self._client
 
+    def _image_exists(self, image: str) -> bool:
+        try:
+            self.client.images.get(image)
+            return True
+        except ImageNotFound:
+            # second opinion: ask Docker to list by name
+            return bool(self.client.images.list(name=image))
+
     def _ensure_image(self, image: str) -> None:
         with self._image_lock:
-            try:
-                self.client.images.get(image)
-            except ImageNotFound:
-                if image.startswith(APPROVED_PREFIXES):
-                    raise ImageNotApproved(
-                        f"Image '{image}' not built. "
-                        f"Run: python scripts/build_images.py"
-                    )
-                self.client.images.pull(image)
+            if self._image_exists(image):
+                return
+            if image.startswith(APPROVED_PREFIXES):
+                raise ImageNotApproved(
+                    f"Image '{image}' not built. "
+                    f"Run: python scripts/build_images.py")
+            self.client.images.pull(image)
 
     def run(
         self,

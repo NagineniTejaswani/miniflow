@@ -5,6 +5,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from .executor import Executor, FailureKind, JobResult
 from .models import Job, JobState, Workflow
 from .timeline import JobTiming
+from .recorder import NullRecorder, Recorder
 
 TERMINAL = {JobState.SUCCESS, JobState.FAILED, JobState.SKIPPED}
 
@@ -38,7 +39,7 @@ class Scheduler:
 
     def __init__(self, graph: dict[str, list[str]],
                  jobs: dict[str, Job] | None = None,
-                 max_concurrency: int = 4) -> None:
+                 max_concurrency: int = 4, recorder: Recorder | None = None) -> None:
         if max_concurrency < 1:
             raise ValueError("max_concurrency must be at least 1")
         self.graph = graph
@@ -48,15 +49,16 @@ class Scheduler:
         self.results: dict[str, JobResult] = {}
         self.timeline: dict[str, JobTiming] = {}
         self.peak_concurrency = 0
+        self.recorder = recorder or NullRecorder()
         self.dependents: dict[str, list[str]] = {job: [] for job in graph}
         for job, needs in graph.items():
             for dep in needs:
                 self.dependents[dep].append(job)
 
     @classmethod
-    def from_workflow(cls, workflow: Workflow, max_concurrency: int = 4) -> "Scheduler":
+    def from_workflow(cls, workflow: Workflow, max_concurrency: int = 4, recorder: Recorder | None = None) -> "Scheduler":
         graph = {name: job.needs for name, job in workflow.jobs.items()}
-        return cls(graph, jobs=workflow.jobs, max_concurrency=max_concurrency)
+        return cls(graph, jobs=workflow.jobs, max_concurrency=max_concurrency,recorder=recorder)
 
     def ready_jobs(self) -> list[str]:
         return [
@@ -68,17 +70,24 @@ class Scheduler:
     def mark_success(self, job: str) -> None:
         self.state[job] = JobState.SUCCESS
 
-    def mark_failed(self, job: str) -> None:
+    def mark_failed(self, job: str) -> list[str]:
         self.state[job] = JobState.FAILED
-        self._skip_downstream(job)
+        return self._skip_downstream(job)
 
-    def _skip_downstream(self, failed: str) -> None:
+    def _skip_downstream(self, failed: str) -> list[str]:
+        skipped: list[str] = []
         stack = list(self.dependents[failed])
         while stack:
             job = stack.pop()
             if self.state[job] == JobState.PENDING:
                 self.state[job] = JobState.SKIPPED
+                skipped.append(job)
                 stack.extend(self.dependents[job])
+        return skipped
+    
+    def _overall_status(self) -> str:
+        ok = all(s == JobState.SUCCESS for s in self.state.values())
+        return "SUCCESS" if ok else "FAILED"
 
     def is_finished(self) -> bool:
         return all(state in TERMINAL for state in self.state.values())
@@ -110,6 +119,7 @@ class Scheduler:
                         break                      # no slot: job stays PENDING
                     self.state[job] = JobState.READY
                     self.state[job] = JobState.RUNNING
+                    self.recorder.job_started(job)  
                     fut = pool.submit(self._timed_execute, executor, job, t0)
                     running[fut] = job
                 self.peak_concurrency = max(self.peak_concurrency, len(running))
@@ -117,6 +127,7 @@ class Scheduler:
                 # 2. Nothing running: either finished, or stuck
                 if not running:
                     if self.is_finished():
+                        self.recorder.run_finished(self._overall_status())
                         return
                     raise RuntimeError(
                         "Scheduler stuck: no ready jobs but workflow unfinished")
@@ -128,7 +139,9 @@ class Scheduler:
                     result, timing = fut.result()
                     self.results[job] = result
                     self.timeline[job] = timing
+                    skipped: list[str] = [] 
                     if result.success:
                         self.mark_success(job)
                     else:
-                        self.mark_failed(job)
+                        skipped = self.mark_failed(job) 
+                    self.recorder.job_finished(job, self.state[job], result, skipped)               
