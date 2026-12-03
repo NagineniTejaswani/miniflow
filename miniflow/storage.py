@@ -1,0 +1,169 @@
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .executor import JobResult
+from .models import JobState
+
+MAX_LOG_CHARS = 65_536
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    run_id          TEXT PRIMARY KEY,
+    workflow_name   TEXT NOT NULL,
+    workflow_yaml   TEXT NOT NULL,
+    workspace       TEXT NOT NULL,
+    max_concurrency INTEGER NOT NULL,
+    status          TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    finished_at     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS job_executions (
+    run_id     TEXT NOT NULL REFERENCES runs(run_id),
+    job_id     TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, job_id)
+);
+
+CREATE TABLE IF NOT EXISTS job_attempts (
+    attempt_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT NOT NULL,
+    job_id       TEXT NOT NULL,
+    attempt_no   INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    exit_code    INTEGER,
+    failure_kind TEXT,
+    message      TEXT,
+    stdout       TEXT,
+    stderr       TEXT,
+    started_at   TEXT NOT NULL,
+    finished_at  TEXT,
+    UNIQUE (run_id, job_id, attempt_no),
+    FOREIGN KEY (run_id, job_id) REFERENCES job_executions(run_id, job_id)
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class StateStore:
+    """Durable state in SQLite. Every public write is ONE transaction."""
+
+    def __init__(self, db_path) -> None:
+        path = Path(db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ---------- writes ----------
+
+    def create_run(self, run_id: str, workflow_name: str, workflow_yaml: str,
+                   workspace: str, job_ids: list[str], max_concurrency: int) -> None:
+        now = _now()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO runs (run_id, workflow_name, workflow_yaml, workspace,"
+                " max_concurrency, status, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 'RUNNING', ?)",
+                (run_id, workflow_name, workflow_yaml, workspace, max_concurrency, now))
+            self.conn.executemany(
+                "INSERT INTO job_executions (run_id, job_id, state, updated_at)"
+                " VALUES (?, ?, 'PENDING', ?)",
+                [(run_id, j, now) for j in job_ids])
+
+    def job_started(self, run_id: str, job_id: str) -> None:
+        now = _now()
+        with self.conn:
+            n = self.conn.execute(
+                "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM job_attempts"
+                " WHERE run_id=? AND job_id=?", (run_id, job_id)).fetchone()[0]
+            self.conn.execute(
+                "INSERT INTO job_attempts (run_id, job_id, attempt_no, status, started_at)"
+                " VALUES (?, ?, ?, 'RUNNING', ?)", (run_id, job_id, n, now))
+            self.conn.execute(
+                "UPDATE job_executions SET state='RUNNING', updated_at=?"
+                " WHERE run_id=? AND job_id=?", (now, run_id, job_id))
+
+    def job_finished(self, run_id: str, job_id: str, state: JobState,
+                     result: JobResult, skipped: list[str]) -> None:
+        """Result + new state + skipped downstream jobs: all or nothing."""
+        now = _now()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE job_attempts SET status=?, exit_code=?, failure_kind=?,"
+                " message=?, stdout=?, stderr=?, finished_at=?"
+                " WHERE run_id=? AND job_id=? AND status='RUNNING'",
+                (state.value, result.exit_code, result.kind.value, result.message,
+                 result.stdout[:MAX_LOG_CHARS], result.stderr[:MAX_LOG_CHARS],
+                 now, run_id, job_id))
+            self.conn.execute(
+                "UPDATE job_executions SET state=?, updated_at=?"
+                " WHERE run_id=? AND job_id=?", (state.value, now, run_id, job_id))
+            self.conn.executemany(
+                "UPDATE job_executions SET state='SKIPPED', updated_at=?"
+                " WHERE run_id=? AND job_id=?",
+                [(now, run_id, j) for j in skipped])
+
+    def run_finished(self, run_id: str, status: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE runs SET status=?, finished_at=? WHERE run_id=?",
+                (status, _now(), run_id))
+
+    # ---------- reads ----------
+
+    def get_run(self, run_id: str):
+        return self.conn.execute(
+            "SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+
+    def list_runs(self, limit: int = 20):
+        return self.conn.execute(
+            "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+
+    def get_jobs(self, run_id: str):
+        """Current state of each job, with attempt count and last message."""
+        return self.conn.execute(
+            """SELECT j.job_id, j.state,
+                 (SELECT COUNT(*) FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id) AS attempts,
+                 (SELECT a.message FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id
+                   ORDER BY a.attempt_no DESC LIMIT 1) AS message
+               FROM job_executions j WHERE j.run_id=? ORDER BY j.rowid""",
+            (run_id,)).fetchall()
+
+    def get_attempts(self, run_id: str, job_id: str):
+        return self.conn.execute(
+            "SELECT * FROM job_attempts WHERE run_id=? AND job_id=?"
+            " ORDER BY attempt_no", (run_id, job_id)).fetchall()
+
+    def recorder(self, run_id: str) -> "RunRecorder":
+        return RunRecorder(self, run_id)
+
+
+class RunRecorder:
+    """Binds a StateStore to one run, matching the scheduler's Recorder interface."""
+
+    def __init__(self, store: StateStore, run_id: str) -> None:
+        self.store = store
+        self.run_id = run_id
+
+    def job_started(self, job_id: str) -> None:
+        self.store.job_started(self.run_id, job_id)
+
+    def job_finished(self, job_id: str, state: JobState,
+                     result: JobResult, skipped: list[str]) -> None:
+        self.store.job_finished(self.run_id, job_id, state, result, skipped)
+
+    def run_finished(self, status: str) -> None:
+        self.store.run_finished(self.run_id, status)
