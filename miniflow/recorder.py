@@ -16,6 +16,8 @@ class Recorder(Protocol):
 
     def attempt_failed(self, job_id: str, result: JobResult, delay: float) -> None: ...
 
+    def jobs_cancelled(self, job_ids: list[str]) -> None: ...
+
 class NullRecorder:
     """Default: records nothing."""
 
@@ -30,4 +32,7 @@ class NullRecorder:
         pass
 
     def attempt_failed(self, job_id: str, result: JobResult, delay: float) -> None:
+        pass
+
+    def jobs_cancelled(self, job_ids: list[str]) -> None:          
         pass

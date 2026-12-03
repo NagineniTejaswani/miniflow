@@ -7,9 +7,10 @@ from .models import Job, JobState, Workflow
 from .timeline import JobTiming
 from .recorder import NullRecorder, Recorder
 from .retry import next_delay, should_retry
+import threading
 
-TERMINAL = {JobState.SUCCESS, JobState.FAILED, JobState.SKIPPED}
-
+TERMINAL = {JobState.SUCCESS, JobState.FAILED, JobState.SKIPPED, JobState.CANCELLED}
+CANCEL_POLL = 0.2      # how often the loop looks up while jobs are running
 
 def find_cycle_jobs(graph: dict[str, list[str]]) -> list[str]:
     """Kahn's algorithm. graph maps job -> jobs it needs.
@@ -53,6 +54,7 @@ class Scheduler:
         self.recorder = recorder or NullRecorder()
         self.attempts: dict[str, int] = {}
         self.dependents: dict[str, list[str]] = {job: [] for job in graph}
+        self.cancel_event = threading.Event()
         for job, needs in graph.items():
             for dep in needs:
                 self.dependents[dep].append(job)
@@ -88,8 +90,12 @@ class Scheduler:
         return skipped
     
     def _overall_status(self) -> str:
-        ok = all(s == JobState.SUCCESS for s in self.state.values())
-        return "SUCCESS" if ok else "FAILED"
+        states = set(self.state.values())
+        if states == {JobState.SUCCESS}:
+            return "SUCCESS"              # a late cancel changes nothing
+        if JobState.CANCELLED in states:
+            return "CANCELLED"
+        return "FAILED"
 
     def is_finished(self) -> bool:
         return all(state in TERMINAL for state in self.state.values())
@@ -127,31 +133,55 @@ class Scheduler:
             return next_delay(policy, attempt_no)
         return None
 
+    def cancel(self) -> None:
+        """Request cancellation. Thread-safe: it only sets a flag.
+        The scheduler loop does the actual work."""
+        self.cancel_event.set()
+
+    def _begin_cancel(self, executor: Executor, retry_at: dict) -> None:
+        """Runs once. Cancels everything that is not currently running."""
+        retry_at.clear()                                  # no more retries
+        waiting = [j for j, s in self.state.items()
+                   if s in (JobState.PENDING, JobState.RETRYING)]
+        for j in waiting:
+            self.state[j] = JobState.CANCELLED
+        self.recorder.jobs_cancelled(waiting)             # save intent first
+        stop = getattr(executor, "cancel_all", None)      # propagate to containers
+        if stop:
+            stop()
     def run(self, executor: Executor) -> None:
         t0 = time.monotonic()
         running: dict[Future, str] = {}
-        retry_at: dict[str, float] = {}          # job -> time its next attempt is due
+        retry_at: dict[str, float] = {}
+        cancelling = False
 
         with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
             while True:
-                # 1a. Retries that are due go first (they were here before new jobs)
-                now = time.monotonic()
-                due = sorted((at, j) for j, at in retry_at.items() if at <= now)
-                for _, job in due:
-                    if len(running) >= self.max_concurrency:
-                        break
-                    del retry_at[job]
-                    self._submit(pool, executor, job, t0, running)
+                # 0. Cancellation requested? (finished jobs from the last pass are
+                #    already recorded, so a job that finished first keeps its result)
+                if self.cancel_event.is_set() and not cancelling:
+                    cancelling = True
+                    self._begin_cancel(executor, retry_at)
 
-                # 1b. Start newly ready jobs while a slot is free
-                for job in self.ready_jobs():
-                    if len(running) >= self.max_concurrency:
-                        break
-                    self.state[job] = JobState.READY
-                    self._submit(pool, executor, job, t0, running)
-                self.peak_concurrency = max(self.peak_concurrency, len(running))
+                if not cancelling:
+                    # 1a. Retries that are due
+                    now = time.monotonic()
+                    due = sorted((at, j) for j, at in retry_at.items() if at <= now)
+                    for _, job in due:
+                        if len(running) >= self.max_concurrency:
+                            break
+                        del retry_at[job]
+                        self._submit(pool, executor, job, t0, running)
 
-                # 2. Nothing running and nothing waiting to retry: done, or stuck
+                    # 1b. Newly ready jobs
+                    for job in self.ready_jobs():
+                        if len(running) >= self.max_concurrency:
+                            break
+                        self.state[job] = JobState.READY
+                        self._submit(pool, executor, job, t0, running)
+                    self.peak_concurrency = max(self.peak_concurrency, len(running))
+
+                # 2. Nothing running, nothing waiting: done, or stuck
                 if not running and not retry_at:
                     if self.is_finished():
                         self.recorder.run_finished(self._overall_status())
@@ -159,15 +189,18 @@ class Scheduler:
                     raise RuntimeError(
                         "Scheduler stuck: no ready jobs but workflow unfinished")
 
-                # 3. Wait for a job to finish, or for the next retry to become due
+                # 3. Wait, but wake often enough to notice a cancel request
                 done = set()
                 if running:
-                    timeout = None
+                    timeout = CANCEL_POLL
                     if retry_at and len(running) < self.max_concurrency:
-                        timeout = max(0.0, min(retry_at.values()) - time.monotonic())
+                        timeout = min(timeout,
+                                      max(0.0, min(retry_at.values()) - time.monotonic()))
                     done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
                 else:
-                    time.sleep(max(0.0, min(retry_at.values()) - time.monotonic()))
+                    # only retries pending: sleep until due, or until cancelled
+                    self.cancel_event.wait(
+                        max(0.0, min(retry_at.values()) - time.monotonic()))
 
                 # 4. Handle finished attempts (scheduler thread only)
                 for fut in done:
@@ -178,17 +211,26 @@ class Scheduler:
                     self.timeline[job] = (JobTiming(first.start, timing.end)
                                           if first else timing)
 
-                    if result.success:
+                    if result.success:                      # a real result always wins
                         self.mark_success(job)
                         self.recorder.job_finished(job, JobState.SUCCESS, result, [])
                         continue
 
+                    if cancelling:                          # never retry while cancelling
+                        if result.kind == FailureKind.CANCELLED:
+                            self.state[job] = JobState.CANCELLED
+                            self.recorder.job_finished(job, JobState.CANCELLED, result, [])
+                        else:
+                            skipped = self.mark_failed(job)
+                            self.recorder.job_finished(job, JobState.FAILED, result, skipped)
+                        continue
+
                     delay = self._retry_delay(job, result)
-                    if delay is not None:                       # try again later
+                    if delay is not None:
                         self.state[job] = JobState.RETRYING
                         retry_at[job] = time.monotonic() + delay
                         self.recorder.attempt_failed(job, result, delay)
                         continue
 
-                    skipped = self.mark_failed(job)             # out of attempts
+                    skipped = self.mark_failed(job)
                     self.recorder.job_finished(job, JobState.FAILED, result, skipped)

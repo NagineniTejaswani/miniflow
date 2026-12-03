@@ -1,0 +1,10 @@
+name: graceful-demo
+jobs:
+  worker:
+    image: alpine:3.20
+    command:
+      - sh
+      - -c
+      - "trap 'echo got SIGTERM, cleaning up; exit 0' TERM; echo working; while true; do sleep 0.2; done"
+    timeout: 3
+    grace_period: 5

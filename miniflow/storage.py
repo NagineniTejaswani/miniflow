@@ -61,9 +61,39 @@ class StateStore:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
 
     def close(self) -> None:
         self.conn.close()
+
+    def _migrate(self) -> None:
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)")}
+        if "cancel_requested" not in cols:
+            with self.conn:
+                self.conn.execute(
+                    "ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
+
+    def request_cancel(self, run_id: str) -> bool:
+        """True if the request was recorded. False if the run is unknown or already
+        finished. One statement, so it cannot interleave with run_finished()."""
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE runs SET cancel_requested=1 WHERE run_id=? AND status='RUNNING'",
+                (run_id,))
+        return cur.rowcount == 1
+
+    def is_cancel_requested(self, run_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT cancel_requested FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        return bool(row and row["cancel_requested"])
+
+    def jobs_cancelled(self, run_id: str, job_ids: list[str]) -> None:
+        now = _now()
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE job_executions SET state='CANCELLED', updated_at=?"
+                " WHERE run_id=? AND job_id=?",
+                [(now, run_id, j) for j in job_ids])
 
     # ---------- writes ----------
 
@@ -185,3 +215,6 @@ class RunRecorder:
 
     def attempt_failed(self, job_id: str, result: JobResult, delay: float) -> None:
         self.store.attempt_failed(self.run_id, job_id, result)
+
+    def jobs_cancelled(self, job_ids: list[str]) -> None:
+        self.store.jobs_cancelled(self.run_id, job_ids)

@@ -33,7 +33,7 @@ class StubDocker:
         self.error = error
         self.calls = []
 
-    def run(self, image, command, timeout=60, mem_limit="128m"):
+    def run(self, image, command, timeout=60, mem_limit="128m",grace=5):
         self.calls.append((image, command, timeout))
         if self.error:
             raise self.error

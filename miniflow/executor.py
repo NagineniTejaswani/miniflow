@@ -12,6 +12,7 @@ class FailureKind(str, Enum):
     OOM = "OOM"
     STARTUP_ERROR = "STARTUP_ERROR"
     INTERNAL_ERROR = "INTERNAL_ERROR"
+    CANCELLED = "CANCELLED"
 
 
 @dataclass
