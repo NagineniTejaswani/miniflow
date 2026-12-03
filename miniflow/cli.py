@@ -31,6 +31,7 @@ def validate(path: str) -> None:
 def status(
     run_id: str = typer.Argument(None, help="Run ID (omit to list recent runs)"),
     runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run data lives"),
+    job: str = typer.Option(None, "--job", help="Show every attempt of one job"),
 ) -> None:
     """Show the saved state of a run."""
     store = StateStore(Path(runs_dir) / "miniflow.db")
@@ -56,8 +57,14 @@ def status(
     typer.echo(f"Finished:  {run['finished_at'] or '-'}\n")
     typer.echo(f"{'JOB':<12} {'STATE':<9} {'ATTEMPTS':<9} DETAIL")
     for j in store.get_jobs(run_id):
-        detail = j["message"] if j["state"] in ("FAILED",) else ""
+        detail = j["message"] if j["state"] in ("FAILED", "RETRYING") else ""
         typer.echo(f"{j['job_id']:<12} {j['state']:<9} {j['attempts']:<9} {detail}")
+
+    if job:
+        typer.echo(f"\nAttempts for {job}:")
+        for a in store.get_attempts(run_id, job):
+            typer.echo(f"  #{a['attempt_no']} {a['status']:<8} "
+                       f"exit={a['exit_code']}  {a['message'] or ''}")
 
 @app.command()
 def run(
@@ -97,6 +104,10 @@ def run(
         line = f"{name:<12} {state}"
         if result and not result.success:
             line += f"  ({result.message})"
+        n = scheduler.attempts.get(name, 0)
+        if n > 1:
+            line += f"  [{n} attempts]"
+
         typer.echo(line)
         if result and result.stdout.strip():
             typer.echo(f"    stdout: {result.stdout.strip()}")

@@ -114,6 +114,21 @@ class StateStore:
                 " WHERE run_id=? AND job_id=?",
                 [(now, run_id, j) for j in skipped])
 
+    def attempt_failed(self, run_id: str, job_id: str, result: JobResult) -> None:
+        """Close the attempt as FAILED and mark the job RETRYING. One transaction."""
+        now = _now()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE job_attempts SET status='FAILED', exit_code=?, failure_kind=?,"
+                " message=?, stdout=?, stderr=?, finished_at=?"
+                " WHERE run_id=? AND job_id=? AND status='RUNNING'",
+                (result.exit_code, result.kind.value, result.message,
+                 result.stdout[:MAX_LOG_CHARS], result.stderr[:MAX_LOG_CHARS],
+                 now, run_id, job_id))
+            self.conn.execute(
+                "UPDATE job_executions SET state='RETRYING', updated_at=?"
+                " WHERE run_id=? AND job_id=?", (now, run_id, job_id))
+
     def run_finished(self, run_id: str, status: str) -> None:
         with self.conn:
             self.conn.execute(
@@ -167,3 +182,6 @@ class RunRecorder:
 
     def run_finished(self, status: str) -> None:
         self.store.run_finished(self.run_id, status)
+
+    def attempt_failed(self, job_id: str, result: JobResult, delay: float) -> None:
+        self.store.attempt_failed(self.run_id, job_id, result)

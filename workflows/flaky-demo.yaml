@@ -1,0 +1,20 @@
+name: flaky-demo
+jobs:
+  prepare:
+    image: alpine:3.20
+    command: ["echo", "preparing"]
+  flaky:
+    needs: [prepare]
+    image: alpine:3.20
+    command:
+      - sh
+      - -c
+      - 'n=$(cat /workspace/attempts.txt 2>/dev/null || echo 0); n=$((n+1)); echo $n > /workspace/attempts.txt; echo "attempt $n"; [ "$n" -ge 3 ]'
+    retry:
+      max_attempts: 4
+      delay: 1
+      backoff: 2
+  report:
+    needs: [flaky]
+    image: alpine:3.20
+    command: ["echo", "recovered after retries"]

@@ -6,6 +6,7 @@ from .executor import Executor, FailureKind, JobResult
 from .models import Job, JobState, Workflow
 from .timeline import JobTiming
 from .recorder import NullRecorder, Recorder
+from .retry import next_delay, should_retry
 
 TERMINAL = {JobState.SUCCESS, JobState.FAILED, JobState.SKIPPED}
 
@@ -50,6 +51,7 @@ class Scheduler:
         self.timeline: dict[str, JobTiming] = {}
         self.peak_concurrency = 0
         self.recorder = recorder or NullRecorder()
+        self.attempts: dict[str, int] = {}
         self.dependents: dict[str, list[str]] = {job: [] for job in graph}
         for job, needs in graph.items():
             for dep in needs:
@@ -107,41 +109,86 @@ class Scheduler:
         end = time.monotonic() - t0
         return result, JobTiming(start, end)
 
+    def _submit(self, pool, executor, job: str, t0: float, running: dict) -> None:
+        """Start one attempt of a job. Record RUNNING BEFORE the container starts."""
+        self.state[job] = JobState.RUNNING
+        self.attempts[job] = self.attempts.get(job, 0) + 1
+        self.recorder.job_started(job)
+        running[pool.submit(self._timed_execute, executor, job, t0)] = job
+
+    def _retry_delay(self, job: str, result: JobResult) -> float | None:
+        """Seconds to wait before retrying, or None if the job should fail now."""
+        definition = self.jobs.get(job)
+        if definition is None:
+            return None
+        policy = definition.retry
+        attempt_no = self.attempts[job]
+        if should_retry(policy, result.kind.value, attempt_no):
+            return next_delay(policy, attempt_no)
+        return None
+
     def run(self, executor: Executor) -> None:
         t0 = time.monotonic()
         running: dict[Future, str] = {}
+        retry_at: dict[str, float] = {}          # job -> time its next attempt is due
 
         with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
             while True:
-                # 1. Start ready jobs while a free slot exists
+                # 1a. Retries that are due go first (they were here before new jobs)
+                now = time.monotonic()
+                due = sorted((at, j) for j, at in retry_at.items() if at <= now)
+                for _, job in due:
+                    if len(running) >= self.max_concurrency:
+                        break
+                    del retry_at[job]
+                    self._submit(pool, executor, job, t0, running)
+
+                # 1b. Start newly ready jobs while a slot is free
                 for job in self.ready_jobs():
                     if len(running) >= self.max_concurrency:
-                        break                      # no slot: job stays PENDING
+                        break
                     self.state[job] = JobState.READY
-                    self.state[job] = JobState.RUNNING
-                    self.recorder.job_started(job)  
-                    fut = pool.submit(self._timed_execute, executor, job, t0)
-                    running[fut] = job
+                    self._submit(pool, executor, job, t0, running)
                 self.peak_concurrency = max(self.peak_concurrency, len(running))
 
-                # 2. Nothing running: either finished, or stuck
-                if not running:
+                # 2. Nothing running and nothing waiting to retry: done, or stuck
+                if not running and not retry_at:
                     if self.is_finished():
                         self.recorder.run_finished(self._overall_status())
                         return
                     raise RuntimeError(
                         "Scheduler stuck: no ready jobs but workflow unfinished")
 
-                # 3. Wait for ANY job to finish, then update state (main thread only)
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                # 3. Wait for a job to finish, or for the next retry to become due
+                done = set()
+                if running:
+                    timeout = None
+                    if retry_at and len(running) < self.max_concurrency:
+                        timeout = max(0.0, min(retry_at.values()) - time.monotonic())
+                    done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                else:
+                    time.sleep(max(0.0, min(retry_at.values()) - time.monotonic()))
+
+                # 4. Handle finished attempts (scheduler thread only)
                 for fut in done:
                     job = running.pop(fut)
                     result, timing = fut.result()
                     self.results[job] = result
-                    self.timeline[job] = timing
-                    skipped: list[str] = [] 
+                    first = self.timeline.get(job)
+                    self.timeline[job] = (JobTiming(first.start, timing.end)
+                                          if first else timing)
+
                     if result.success:
                         self.mark_success(job)
-                    else:
-                        skipped = self.mark_failed(job) 
-                    self.recorder.job_finished(job, self.state[job], result, skipped)               
+                        self.recorder.job_finished(job, JobState.SUCCESS, result, [])
+                        continue
+
+                    delay = self._retry_delay(job, result)
+                    if delay is not None:                       # try again later
+                        self.state[job] = JobState.RETRYING
+                        retry_at[job] = time.monotonic() + delay
+                        self.recorder.attempt_failed(job, result, delay)
+                        continue
+
+                    skipped = self.mark_failed(job)             # out of attempts
+                    self.recorder.job_finished(job, JobState.FAILED, result, skipped)
