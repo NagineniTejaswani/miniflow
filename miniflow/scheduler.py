@@ -55,6 +55,8 @@ class Scheduler:
         self.attempts: dict[str, int] = {}
         self.dependents: dict[str, list[str]] = {job: [] for job in graph}
         self.cancel_event = threading.Event()
+        self.recovered: dict[str, JobResult] = {}   # results found in containers
+        self.rerun: set[str] = set()                # jobs to run again after a crash
         for job, needs in graph.items():
             for dep in needs:
                 self.dependents[dep].append(job)
@@ -149,11 +151,74 @@ class Scheduler:
         stop = getattr(executor, "cancel_all", None)      # propagate to containers
         if stop:
             stop()
+
+    def restore(self, states: dict[str, JobState], attempts: dict[str, int],
+                finished: dict[str, JobResult] | None = None,
+                rerun: set[str] | None = None) -> None:
+        """Load state rebuilt by recovery. Call before run()."""
+        self.state.update(states)
+        self.attempts.update(attempts)
+        self.recovered = dict(finished or {})
+        self.rerun = set(rerun or ())
+
+    def _release(self, executor: Executor, job: str) -> None:
+        """Result is saved, so the container is no longer needed as evidence."""
+        release = getattr(executor, "release", None)
+        result = self.results.get(job)
+        if release and result and result.container_id:
+            try:
+                release(result.container_id)
+            except Exception:
+                pass          # a leftover container is harmless; recovery sweeps it
+
+    def _apply_result(self, job: str, result: JobResult, cancelling: bool,
+                      retry_at: dict[str, float]) -> None:
+        """Decide what one finished attempt means. Scheduler thread only."""
+        if result.success:                              # a real result always wins
+            self.mark_success(job)
+            self.recorder.job_finished(job, JobState.SUCCESS, result, [])
+            return
+        if cancelling:                                  # never retry while cancelling
+            if result.kind == FailureKind.CANCELLED:
+                self.state[job] = JobState.CANCELLED
+                self.recorder.job_finished(job, JobState.CANCELLED, result, [])
+            else:
+                skipped = self.mark_failed(job)
+                self.recorder.job_finished(job, JobState.FAILED, result, skipped)
+            return
+        delay = self._retry_delay(job, result)
+        if delay is not None:
+            self.state[job] = JobState.RETRYING
+            retry_at[job] = time.monotonic() + delay
+            self.recorder.attempt_failed(job, result, delay)
+            return
+        skipped = self.mark_failed(job)
+        self.recorder.job_finished(job, JobState.FAILED, result, skipped)
+
+    def _resume(self, executor: Executor, retry_at: dict[str, float]) -> None:
+        """After restore(): replay what recovery found. Does nothing on a normal run."""
+        now = time.monotonic()
+        for job, state in self.state.items():
+            if state == JobState.RETRYING:
+                retry_at[job] = now                     # its wait was lost: retry now
+        interrupted = JobResult(
+            False, kind=FailureKind.INTERRUPTED,
+            message="engine crashed during this attempt; running it again")
+        for job in sorted(self.rerun):
+            self.state[job] = JobState.RETRYING
+            retry_at[job] = now
+            self.recorder.attempt_failed(job, interrupted, 0.0)   # closes the open attempt
+        for job, result in self.recovered.items():
+            self.results[job] = result
+            self._apply_result(job, result, False, retry_at)
+            self._release(executor, job)
+
     def run(self, executor: Executor) -> None:
         t0 = time.monotonic()
         running: dict[Future, str] = {}
         retry_at: dict[str, float] = {}
         cancelling = False
+        self._resume(executor, retry_at)
 
         with ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
             while True:
@@ -210,6 +275,8 @@ class Scheduler:
                     first = self.timeline.get(job)
                     self.timeline[job] = (JobTiming(first.start, timing.end)
                                           if first else timing)
+                    self._apply_result(job, result, cancelling, retry_at)
+                    self._release(executor, job)      # AFTER the result is recorded
 
                     if result.success:                      # a real result always wins
                         self.mark_success(job)

@@ -13,6 +13,9 @@ import threading
 
 from .cancel import watch_for_cancel
 from .models import JobState
+from .docker_executor import DockerContainerLookup, DockerJobExecutor
+from .parser import WorkflowError, load_workflow, parse_workflow
+from .recovery import prepare_recovery
 
 @app.callback()
 def main() -> None:
@@ -104,6 +107,75 @@ def cancel(
         status = store.get_run(run_id)["status"]
         typer.echo(f"Run is already {status}; too late to cancel.")
 
+def _execute(scheduler, runs_dir: str, run_id: str, executor) -> None:
+    """Run with heartbeat, cross-process cancel, and Ctrl+C handling."""
+    stop_watch = threading.Event()
+    watch_for_cancel(Path(runs_dir) / "miniflow.db", run_id, scheduler, stop_watch)
+    previous = _install_sigint(scheduler)
+    try:
+        scheduler.run(executor)
+    finally:
+        stop_watch.set()
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
+
+
+def _report(workflow, scheduler) -> int:
+    """Print the outcome. Returns the exit code (0 ok, 1 failed, 2 cancelled)."""
+    for name in workflow.jobs:
+        state = scheduler.state[name].value
+        result = scheduler.results.get(name)
+        line = f"{name:<12} {state}"
+        if result and not result.success:
+            line += f"  ({result.message})"
+        n = scheduler.attempts.get(name, 0)
+        if n > 1:
+            line += f"  [{n} attempts]"
+        typer.echo(line)
+        if result and result.stdout.strip():
+            typer.echo(f"    stdout: {result.stdout.strip()}")
+        if result and result.stderr.strip():
+            typer.echo(f"    stderr: {result.stderr.strip()}")
+    typer.echo("\nTimeline:")
+    if JobState.CANCELLED in scheduler.state.values():
+        typer.secho("\nRun CANCELLED", fg=typer.colors.YELLOW)
+        return 2
+    return 1 if JobState.FAILED in scheduler.state.values() else 0
+
+@app.command()
+def recover(
+    run_id: str = typer.Argument(None, help="Run to recover (default: every orphaned run)"),
+    runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run data lives"),
+    stale_after: float = typer.Option(
+        10.0, "--stale-after", help="Seconds without a heartbeat before a run counts as crashed"),
+) -> None:
+    """Resume runs whose engine crashed."""
+    store = StateStore(Path(runs_dir) / "miniflow.db")
+    candidates = [r["run_id"] for r in store.list_runs(1000) if r["status"] == "RUNNING"]
+    if run_id:
+        candidates = [run_id] if run_id in candidates else []
+    if not candidates:
+        typer.echo("Nothing to recover.")
+        return
+
+    lookup = DockerContainerLookup()
+    exit_code = 0
+    for rid in candidates:
+        typer.echo(f"Run {rid}")
+        prepared = prepare_recovery(store, rid, lookup, stale_after, log=typer.echo)
+        if prepared is None:
+            typer.echo(f"  skipped: engine looks alive (heartbeat newer than "
+                       f"{stale_after:g}s). Try again shortly.")
+            continue
+        scheduler, _plan = prepared
+        run = store.get_run(rid)
+        _execute(scheduler, runs_dir, rid,
+                 DockerJobExecutor(workspace=run["workspace"], run_id=rid, retain=True))
+        typer.echo(f"\nRecovered run {rid}")
+        exit_code = max(exit_code, _report(parse_workflow(run["workflow_yaml"]), scheduler))
+    if exit_code:
+        raise typer.Exit(code=exit_code)
+
 @app.command()
 def run(
     path: str,
@@ -133,35 +205,10 @@ def run(
     typer.echo(f"Run ID: {run_id}\nWorkspace: {workspace}\n")
     scheduler = Scheduler.from_workflow(
         workflow, max_concurrency=max_concurrency, recorder=store.recorder(run_id))
-    stop_watch = threading.Event()
-    watch_for_cancel(Path(runs_dir) / "miniflow.db", run_id, scheduler, stop_watch)
-    previous = _install_sigint(scheduler)
-    try:
-        scheduler.run(DockerJobExecutor(workspace=str(workspace)))
-    finally:
-        stop_watch.set()
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
+    _execute(scheduler, runs_dir, run_id,
+             DockerJobExecutor(workspace=str(workspace), run_id=run_id, retain=True))
 
     typer.echo(f"Workflow: {workflow.name}  (max concurrency {max_concurrency})\n")
-    for name in workflow.jobs:
-        state = scheduler.state[name].value
-        result = scheduler.results.get(name)
-        line = f"{name:<12} {state}"
-        if result and not result.success:
-            line += f"  ({result.message})"
-        n = scheduler.attempts.get(name, 0)
-        if n > 1:
-            line += f"  [{n} attempts]"
-
-        typer.echo(line)
-        if result and result.stdout.strip():
-            typer.echo(f"    stdout: {result.stdout.strip()}")
-        if result and result.stderr.strip():
-            typer.echo(f"    stderr: {result.stderr.strip()}")
-
-    if JobState.CANCELLED in scheduler.state.values():
-        typer.secho("\nRun CANCELLED", fg=typer.colors.YELLOW)
-        raise typer.Exit(code=2)
-    if any(s.value == "FAILED" for s in scheduler.state.values()):
-        raise typer.Exit(code=1)
+    code = _report(workflow, scheduler)
+    if code:
+        raise typer.Exit(code=code)
