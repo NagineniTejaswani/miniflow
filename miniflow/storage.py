@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .executor import JobResult
 from .models import JobState
+import time
 
 MAX_LOG_CHARS = 65_536
 
@@ -68,10 +69,12 @@ class StateStore:
 
     def _migrate(self) -> None:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)")}
-        if "cancel_requested" not in cols:
-            with self.conn:
-                self.conn.execute(
-                    "ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
+        wanted = {"cancel_requested": "INTEGER NOT NULL DEFAULT 0",
+                  "heartbeat_at": "REAL"}
+        with self.conn:
+            for name, ddl in wanted.items():
+                if name not in cols:
+                    self.conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {ddl}")
 
     def request_cancel(self, run_id: str) -> bool:
         """True if the request was recorded. False if the run is unknown or already
@@ -103,9 +106,10 @@ class StateStore:
         with self.conn:
             self.conn.execute(
                 "INSERT INTO runs (run_id, workflow_name, workflow_yaml, workspace,"
-                " max_concurrency, status, created_at)"
-                " VALUES (?, ?, ?, ?, ?, 'RUNNING', ?)",
-                (run_id, workflow_name, workflow_yaml, workspace, max_concurrency, now))
+                " max_concurrency, status, created_at, heartbeat_at)"
+                " VALUES (?, ?, ?, ?, ?, 'RUNNING', ?, ?)",
+                (run_id, workflow_name, workflow_yaml, workspace,
+                 max_concurrency, now, time.time()))
             self.conn.executemany(
                 "INSERT INTO job_executions (run_id, job_id, state, updated_at)"
                 " VALUES (?, ?, 'PENDING', ?)",
@@ -194,6 +198,23 @@ class StateStore:
 
     def recorder(self, run_id: str) -> "RunRecorder":
         return RunRecorder(self, run_id)
+
+    def heartbeat(self, run_id: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE runs SET heartbeat_at=? WHERE run_id=? AND status='RUNNING'",
+                (time.time(), run_id))
+
+    def claim_run(self, run_id: str, stale_after: float) -> bool:
+        """Take ownership of a run whose engine stopped heartbeating.
+        One atomic statement: of two racing recoverers, exactly one gets True."""
+        now = time.time()
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE runs SET heartbeat_at=? WHERE run_id=? AND status='RUNNING'"
+                " AND COALESCE(heartbeat_at, 0) <= ?",
+                (now, run_id, now - stale_after))
+        return cur.rowcount == 1
 
 
 class RunRecorder:

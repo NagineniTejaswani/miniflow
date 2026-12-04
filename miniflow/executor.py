@@ -13,6 +13,8 @@ class FailureKind(str, Enum):
     STARTUP_ERROR = "STARTUP_ERROR"
     INTERNAL_ERROR = "INTERNAL_ERROR"
     CANCELLED = "CANCELLED"
+    INTERRUPTED = "INTERRUPTED"          # engine died during the attempt; it will be rerun
+    UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME"  # engine died; no evidence; not safe to rerun
 
 
 @dataclass
@@ -23,6 +25,7 @@ class JobResult:
     stderr: str = ""
     kind: FailureKind = FailureKind.NONE
     message: str = "ok"
+    container_id: str | None = None
 
 
 class Executor(Protocol):
@@ -45,3 +48,15 @@ class FakeExecutor:
             return JobResult(False, exit_code=1, kind=FailureKind.EXIT_CODE,
                              message="exit code 1")
         return JobResult(True, exit_code=0)
+
+def kind_for(exit_code: int | None, oom_killed: bool = False,
+             timed_out: bool = False, cancelled: bool = False) -> FailureKind:
+    if timed_out:
+        return FailureKind.TIMEOUT
+    if cancelled:
+        return FailureKind.CANCELLED
+    if oom_killed:
+        return FailureKind.OOM
+    if exit_code != 0:
+        return FailureKind.EXIT_CODE
+    return FailureKind.NONE

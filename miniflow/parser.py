@@ -31,7 +31,10 @@ def load_workflow(path: str) -> Workflow:
             text = f.read()
     except OSError as e:
         raise WorkflowError(f"Cannot read file: {e}")
+    return parse_workflow(text)          # <-- must return
 
+
+def parse_workflow(text: str) -> Workflow:
     try:
         data = yaml.load(text, Loader=UniqueKeyLoader)
     except yaml.YAMLError as e:
@@ -50,7 +53,7 @@ def load_workflow(path: str) -> Workflow:
         raise WorkflowError(f"Schema error: {problems}")
 
     _check_dependencies(workflow)
-    return workflow
+    return workflow 
 
 
 def _check_dependencies(workflow: Workflow) -> None:

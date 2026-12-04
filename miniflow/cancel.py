@@ -1,20 +1,27 @@
 import threading
+import time
 from pathlib import Path
 
 from .storage import StateStore
 
 
 def watch_for_cancel(db_path, run_id: str, scheduler, stop: threading.Event,
-                     interval: float = 0.3) -> threading.Thread:
-    """Poll SQLite for a cancel request made by `miniflow cancel` in another process.
-    Uses its OWN connection: SQLite connections must not be shared between threads."""
+                     interval: float = 0.3, beat_every: float = 2.0) -> threading.Thread:
+    """Background thread with its OWN SQLite connection. Two jobs:
+    1. heartbeat: tell `recover` this engine is alive
+    2. turn a `miniflow cancel` flag in the database into scheduler.cancel()"""
     def loop() -> None:
         store = StateStore(Path(db_path))
+        cancelled = False
+        last_beat = float("-inf")
         try:
             while not stop.wait(interval):
-                if store.is_cancel_requested(run_id):
+                if time.monotonic() - last_beat >= beat_every:
+                    store.heartbeat(run_id)
+                    last_beat = time.monotonic()
+                if not cancelled and store.is_cancel_requested(run_id):
                     scheduler.cancel()
-                    return
+                    cancelled = True
         finally:
             store.close()
 

@@ -12,6 +12,7 @@ class JobState(str, Enum):
     FAILED = "FAILED"
     SKIPPED = "SKIPPED"
     CANCELLED = "CANCELLED"
+    
 
 class Job(BaseModel):
     model_config = ConfigDict(extra="forbid")  # reject unknown fields
@@ -22,6 +23,7 @@ class Job(BaseModel):
     timeout: int = Field(default=60, gt=0, le=3600)
     retry: RetryPolicy = Field(default_factory=RetryPolicy) 
     grace_period: int = Field(default=5, ge=0, le=30)
+    idempotent: bool = False      #safe to run again if the outcome is unknown
 
 class Workflow(BaseModel):
     model_config = ConfigDict(extra="forbid")

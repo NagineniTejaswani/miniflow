@@ -10,10 +10,15 @@ from .executor import FailureKind, JobResult
 from .models import Job
 from pathlib import Path
 import time
+from docker.errors import NotFound
+
+from .executor import kind_for
+from .recovery import ContainerInfo
 
 APPROVED_PREFIXES = ("miniflow-",)
 APPROVED_IMAGES = {"alpine:3.20", "python:3.12-slim"}
-
+_STATUS = {"created": "created", "running": "running", "restarting": "running",
+           "paused": "running", "exited": "exited", "dead": "exited"}
 
 class ImageNotApproved(Exception):
     """Raised when a job asks for an image that is not on the allowlist."""
@@ -49,13 +54,14 @@ class ContainerResult:
 class DockerExecutor:
 
     def __init__(self, approved_images: set[str] | None = None,
-        workspace: str | None = None) -> None:
+        workspace: str | None = None,retain: bool = False) -> None:
         self.approved_images = approved_images or APPROVED_IMAGES
         self.workspace = workspace
         self._client = None
         self._client_lock = threading.Lock()
         self._image_lock = threading.Lock()
         self._cancel = threading.Event()
+        self.retain = retain
 
     POLL_SECONDS = 0.1
 
@@ -113,7 +119,7 @@ class DockerExecutor:
             time.sleep(self.POLL_SECONDS)
 
     def run(self, image: str, command: list[str], timeout: int = 60,
-            mem_limit: str = "128m", grace: int = 5) -> ContainerResult:
+            mem_limit: str = "128m", grace: int = 5,labels: dict | None = None) -> ContainerResult:
         if image not in self.approved_images and not image.startswith(APPROVED_PREFIXES):
             raise ImageNotApproved(f"Image '{image}' is not approved")
 
@@ -137,8 +143,9 @@ class DockerExecutor:
             network_mode="none",
             volumes=volumes,
             init=True,                        # NEW: lets SIGTERM reach the job
-            labels={"miniflow": "1"},         # NEW: find leftovers later
+            labels={"miniflow": "1", **(labels or {})},         # NEW: find leftovers later
         )
+        keep = False
         try:
             try:
                 container.start()
@@ -151,35 +158,45 @@ class DockerExecutor:
             state = container.attrs["State"]
             stdout = container.logs(stdout=True, stderr=False).decode(errors="replace")
             stderr = container.logs(stdout=False, stderr=True).decode(errors="replace")
-            return ContainerResult(
-                exit_code=state["ExitCode"],
-                stdout=stdout,
-                stderr=stderr,
-                oom_killed=state.get("OOMKilled", False),
-                timed_out=timed_out,
-                container_id=container.id,
-                cancelled=cancelled,
-            )
+            result = ContainerResult(
+                exit_code=state["ExitCode"], stdout=stdout, stderr=stderr,
+                oom_killed=state.get("OOMKilled", False), timed_out=timed_out,
+                container_id=container.id, cancelled=cancelled)
+            keep = self.retain          # evidence stays until the scheduler releases it
+            return result
         finally:
-            container.remove(force=True)      # ALWAYS clean up
+            if not keep:
+                container.remove(force=True)
+
+    def release(self, container_id: str) -> None:
+        """Delete a retained container. Called once its result is safely recorded."""
+        try:
+            self.client.containers.get(container_id).remove(force=True)
+        except (NotFound, APIError):
+            pass
 
 class DockerJobExecutor:
     """Adapter: lets the scheduler run jobs through DockerExecutor."""
 
     def __init__(self, docker_executor: DockerExecutor | None = None,
-                mem_limit: str = "128m", workspace: str | None = None) -> None:
-        self.docker = docker_executor or DockerExecutor(workspace=workspace)
+                 mem_limit: str = "128m", workspace: str | None = None,
+                 run_id: str | None = None, retain: bool = False) -> None:
+        self.docker = docker_executor or DockerExecutor(workspace=workspace, retain=retain)
         self.mem_limit = mem_limit
+        self.run_id = run_id
+
+    def release(self, container_id: str) -> None:
+        self.docker.release(container_id)
 
     def cancel_all(self) -> None:
         self.docker.cancel_all()
 
     def run(self, job_id: str, job: Job) -> JobResult:
+        extra = ({"labels": {"miniflow.run": self.run_id, "miniflow.job": job_id}}
+                 if self.run_id else {})
         try:
-            r = self.docker.run(
-                job.image, job.command,
-                timeout=job.timeout, mem_limit=self.mem_limit,grace=job.grace_period,
-            )
+            r = self.docker.run(job.image, job.command, timeout=job.timeout,
+                                mem_limit=self.mem_limit, grace=job.grace_period, **extra)
         except ImageNotApproved as e:
             return JobResult(False, stderr=str(e),
                              kind=FailureKind.STARTUP_ERROR, message=str(e))
@@ -189,25 +206,42 @@ class DockerJobExecutor:
                              kind=FailureKind.STARTUP_ERROR, message=msg)
 
         # Order matters: a timeout kill also gives exit code 137
-        if r.timed_out:
-            kind = FailureKind.TIMEOUT
-        elif r.cancelled:
-            kind = FailureKind.CANCELLED
-        elif r.oom_killed:
-            kind = FailureKind.OOM
-        elif r.exit_code != 0:
-            kind = FailureKind.EXIT_CODE
-        else:
-            kind = FailureKind.NONE
+        kind = kind_for(r.exit_code, r.oom_killed, r.timed_out, r.cancelled)
+        return JobResult(success=r.success, exit_code=r.exit_code, stdout=r.stdout,
+                         stderr=r.stderr, kind=kind, message=r.reason,
+                         container_id=r.container_id or None)
 
-        return JobResult(
-            success=r.success,
-            exit_code=r.exit_code,
-            stdout=r.stdout,
-            stderr=r.stderr,
-            kind=kind,
-            message=r.reason,
-        )
+class DockerContainerLookup:
+    """Lets recovery ask Docker what really happened."""
+
+    def __init__(self, docker_executor: DockerExecutor | None = None) -> None:
+        self.docker = docker_executor or DockerExecutor()
+
+    def _info(self, c, timed_out: bool = False) -> ContainerInfo:
+        c.reload()
+        status = _STATUS.get(c.status, "running")
+        info = ContainerInfo(c.id, status, timed_out=timed_out)
+        if status == "exited":
+            state = c.attrs["State"]
+            info.exit_code = state["ExitCode"]
+            info.oom_killed = state.get("OOMKilled", False)
+            info.stdout = c.logs(stdout=True, stderr=False).decode(errors="replace")
+            info.stderr = c.logs(stdout=False, stderr=True).decode(errors="replace")
+        return info
+
+    def find_all(self, run_id: str) -> dict[str, ContainerInfo]:
+        found = self.docker.client.containers.list(
+            all=True, filters={"label": f"miniflow.run={run_id}"})
+        found.sort(key=lambda c: c.attrs["Created"])          # newest wins per job
+        return {c.labels["miniflow.job"]: self._info(c) for c in found}
+
+    def wait(self, info: ContainerInfo, timeout: float) -> ContainerInfo:
+        c = self.docker.client.containers.get(info.container_id)
+        timed_out, _ = self.docker._wait(c, timeout, grace=5)
+        return self._info(c, timed_out=timed_out)
+
+    def remove(self, container_id: str) -> None:
+        self.docker.release(container_id)
 
 if __name__ == "__main__":
     ex = DockerExecutor()
