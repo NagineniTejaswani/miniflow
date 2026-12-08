@@ -54,10 +54,10 @@ def _now() -> str:
 class StateStore:
     """Durable state in SQLite. Every public write is ONE transaction."""
 
-    def __init__(self, db_path) -> None:
+    def __init__(self, db_path, timeout: float = 5.0) -> None:
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        self.conn = sqlite3.connect(path, timeout=timeout)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")

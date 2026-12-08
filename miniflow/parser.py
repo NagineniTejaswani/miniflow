@@ -29,7 +29,7 @@ def load_workflow(path: str) -> Workflow:
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         raise WorkflowError(f"Cannot read file: {e}")
     return parse_workflow(text)          # <-- must return
 

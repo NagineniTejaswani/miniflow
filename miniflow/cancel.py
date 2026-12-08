@@ -3,7 +3,7 @@ import time
 from pathlib import Path
 
 from .storage import StateStore
-
+import sqlite3
 
 def watch_for_cancel(db_path, run_id: str, scheduler, stop: threading.Event,
                      interval: float = 0.3, beat_every: float = 2.0) -> threading.Thread:
@@ -16,12 +16,15 @@ def watch_for_cancel(db_path, run_id: str, scheduler, stop: threading.Event,
         last_beat = float("-inf")
         try:
             while not stop.wait(interval):
-                if time.monotonic() - last_beat >= beat_every:
-                    store.heartbeat(run_id)
-                    last_beat = time.monotonic()
-                if not cancelled and store.is_cancel_requested(run_id):
-                    scheduler.cancel()
-                    cancelled = True
+                try:
+                    if time.monotonic() - last_beat >= beat_every:
+                        store.heartbeat(run_id)
+                        last_beat = time.monotonic()
+                    if not cancelled and store.is_cancel_requested(run_id):
+                        scheduler.cancel()
+                        cancelled = True
+                except sqlite3.Error:
+                    pass  
         finally:
             store.close()
 

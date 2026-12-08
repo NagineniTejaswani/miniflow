@@ -16,6 +16,7 @@ from .models import JobState
 from .docker_executor import DockerContainerLookup, DockerJobExecutor
 from .parser import WorkflowError, load_workflow, parse_workflow
 from .recovery import prepare_recovery
+import sqlite3
 
 @app.callback()
 def main() -> None:
@@ -175,6 +176,13 @@ def recover(
         exit_code = max(exit_code, _report(parse_workflow(run["workflow_yaml"]), scheduler))
     if exit_code:
         raise typer.Exit(code=exit_code)
+
+def _open_store(runs_dir: str) -> StateStore:
+    try:
+        return StateStore(Path(runs_dir) / "miniflow.db")
+    except sqlite3.Error as e:
+        typer.secho(f"✗ Cannot open state database: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
 
 @app.command()
 def run(

@@ -16,3 +16,9 @@ miniflow = "miniflow.cli:app"
 
 [tool.setuptools]
 packages = ["miniflow"]
+
+[tool.pytest.ini_options]
+markers = [
+  "docker: needs a running Docker daemon",
+  "chaos: crash-point sweeps (many small runs)",
+]
