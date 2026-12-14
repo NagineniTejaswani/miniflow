@@ -1,0 +1,32 @@
+name: demo-pipeline
+jobs:
+  fetch:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo fetching source; sleep 1; echo fetched"]
+
+  unit_tests:
+    needs: [fetch]
+    image: alpine:3.20
+    command: ["sh", "-c", "echo running unit tests; sleep 8; echo 42 passed"]
+
+  lint:
+    needs: [fetch]
+    image: alpine:3.20
+    command: ["sh", "-c", "echo linting; sleep 8; echo no issues"]
+
+  integration:
+    needs: [fetch]
+    image: alpine:3.20
+    command:
+      - sh
+      - -c
+      - 'n=$(cat /workspace/attempts.txt 2>/dev/null || echo 0); n=$((n+1)); echo $n > /workspace/attempts.txt; echo "integration attempt $n"; [ "$n" -ge 3 ]'
+    retry:
+      max_attempts: 4
+      delay: 1
+      backoff: 2
+
+  package:
+    needs: [unit_tests, lint, integration]
+    image: alpine:3.20
+    command: ["sh", "-c", "echo packaging; sleep 1; echo built"]

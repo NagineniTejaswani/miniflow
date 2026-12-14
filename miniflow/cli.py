@@ -185,6 +185,40 @@ def _open_store(runs_dir: str) -> StateStore:
         raise typer.Exit(code=1)
 
 @app.command()
+def logs(
+    run_id: str,
+    job_id: str,
+    attempt: int = typer.Option(None, "--attempt", "-a", help="Show only this attempt"),
+    runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run data lives"),
+) -> None:
+    """Show the saved output of a job (every attempt, or one with --attempt)."""
+    store = _open_store(runs_dir)
+    if store.get_run(run_id) is None:
+        typer.secho(f"✗ Unknown run: {run_id}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    rows = store.get_attempts(run_id, job_id)
+    if not rows:
+        typer.secho(f"✗ No attempts for job '{job_id}' (unknown job, or it never ran)",
+                    fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    if attempt is not None:
+        rows = [r for r in rows if r["attempt_no"] == attempt]
+        if not rows:
+            typer.secho(f"✗ Job '{job_id}' has no attempt #{attempt}",
+                        fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+
+    for a in rows:
+        typer.echo(f"--- attempt {a['attempt_no']}  {a['status']}  "
+                   f"exit={a['exit_code']}  {a['message'] or ''} ---")
+        typer.echo(a["stdout"] or "(no stdout)")
+        if a["stderr"]:
+            typer.echo("[stderr]")
+            typer.echo(a["stderr"])
+
+@app.command()
 def run(
     path: str,
     max_concurrency: int = typer.Option(
