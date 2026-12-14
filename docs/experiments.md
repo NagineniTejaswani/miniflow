@@ -1,4 +1,4 @@
-# MiniFlow Experiments (Assi 3)
+# MiniFlow Experiments (Assi)
 
 Workflow under test: daily-orders (validate → revenue + quantity → report).
 Setup: `python scripts/build_images.py`, Docker running.
