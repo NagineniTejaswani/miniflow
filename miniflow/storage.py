@@ -6,6 +6,8 @@ from .executor import JobResult
 from .models import JobState
 import time
 
+DEFAULT_STALE_AFTER = 10.0
+RUN_STATUSES = ("RUNNING", "SUCCESS", "FAILED", "CANCELLED")
 MAX_LOG_CHARS = 65_536
 
 SCHEMA = """
@@ -46,10 +48,16 @@ CREATE TABLE IF NOT EXISTS job_attempts (
 );
 """
 
+def run_looks_crashed(run, stale_after: float = DEFAULT_STALE_AFTER,
+                      now: float | None = None) -> bool:
+    """Same rule as StateStore.claim_run: RUNNING with a stale (or missing) heartbeat."""
+    if run["status"] != "RUNNING":
+        return False
+    now = time.time() if now is None else now
+    return (run["heartbeat_at"] or 0) <= now - stale_after
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
 
 class StateStore:
     """Durable state in SQLite. Every public write is ONE transaction."""
@@ -175,9 +183,65 @@ class StateStore:
         return self.conn.execute(
             "SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
 
-    def list_runs(self, limit: int = 20):
+    def list_runs(self, limit: int = 20, offset: int = 0,
+                  status: str | None = None, workflow: str | None = None):
+        where, args = [], []
+        if status:
+            where.append("status=?")
+            args.append(status)
+        if workflow:
+            where.append("workflow_name=?")
+            args.append(workflow)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        # `clause` is built only from the fixed fragments above; values stay as ? parameters
         return self.conn.execute(
-            "SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            f"SELECT * FROM runs {clause} ORDER BY created_at DESC, rowid DESC"
+            " LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+
+    def count_runs(self, status: str | None = None, workflow: str | None = None) -> int:
+        where, args = [], []
+        if status:
+            where.append("status=?")
+            args.append(status)
+        if workflow:
+            where.append("workflow_name=?")
+            args.append(workflow)
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        return self.conn.execute(
+            f"SELECT COUNT(*) FROM runs {clause}", args).fetchone()[0]
+
+    def count_by_status(self, since: str | None = None) -> dict[str, int]:
+        sql, args = "SELECT status, COUNT(*) AS n FROM runs", []
+        if since:
+            sql += " WHERE created_at >= ?"
+            args.append(since)
+        rows = self.conn.execute(sql + " GROUP BY status", args).fetchall()
+        return {r["status"]: r["n"] for r in rows}
+
+    def get_job_overview(self, run_id: str):
+        """One row per job: state, attempt count, first start, last finish, last message."""
+        return self.conn.execute(
+            """SELECT j.job_id, j.state,
+                 (SELECT COUNT(*) FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id) AS attempts,
+                 (SELECT MIN(a.started_at) FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id) AS started_at,
+                 (SELECT MAX(a.finished_at) FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id) AS finished_at,
+                 (SELECT a.message FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id
+                   ORDER BY a.attempt_no DESC LIMIT 1) AS message,
+                 (SELECT a.failure_kind FROM job_attempts a
+                   WHERE a.run_id=j.run_id AND a.job_id=j.job_id
+                   ORDER BY a.attempt_no DESC LIMIT 1) AS failure_kind
+               FROM job_executions j WHERE j.run_id=? ORDER BY j.rowid""",
+            (run_id,)).fetchall()
+
+    def runs_with_unknown_outcome(self) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT run_id FROM job_attempts"
+            " WHERE failure_kind='UNKNOWN_OUTCOME'").fetchall()
+        return [r["run_id"] for r in rows]
 
     def get_jobs(self, run_id: str):
         """Current state of each job, with attempt count and last message."""

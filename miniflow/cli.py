@@ -219,6 +219,19 @@ def logs(
             typer.echo(a["stderr"])
 
 @app.command()
+def serve(
+    port: int = typer.Option(8000, "--port"),
+    runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run data lives"),
+) -> None:
+    """Start the web API on localhost (read-only in Phase 1)."""
+    import os
+
+    import uvicorn                      # imported here so the CLI works without the api extra
+    os.environ["MINIFLOW_RUNS_DIR"] = runs_dir
+    typer.echo(f"MiniFlow API: http://127.0.0.1:{port}/docs  (local only)")
+    uvicorn.run("miniflow.api.app:app", host="127.0.0.1", port=port)
+
+@app.command()
 def run(
     path: str,
     max_concurrency: int = typer.Option(
