@@ -1,7 +1,7 @@
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-
+import uuid
 from .executor import JobResult
 from .models import JobState
 import time
@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS job_attempts (
     finished_at  TEXT,
     UNIQUE (run_id, job_id, attempt_no),
     FOREIGN KEY (run_id, job_id) REFERENCES job_executions(run_id, job_id)
+);
+
+CREATE TABLE IF NOT EXISTS workflows (
+    workflow_id TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    yaml        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 """
 
@@ -280,6 +288,57 @@ class StateStore:
                 (now, run_id, now - stale_after))
         return cur.rowcount == 1
 
+        # ---------- saved workflows ----------
+
+    def create_workflow(self, name: str, yaml_text: str) -> str:
+        """Raises sqlite3.IntegrityError if the name is taken."""
+        workflow_id, now = uuid.uuid4().hex[:12], _now()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO workflows (workflow_id, name, yaml, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)", (workflow_id, name, yaml_text, now, now))
+        return workflow_id
+
+    def update_workflow(self, workflow_id: str, name: str, yaml_text: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE workflows SET name=?, yaml=?, updated_at=? WHERE workflow_id=?",
+                (name, yaml_text, _now(), workflow_id))
+        return cur.rowcount == 1
+
+    def delete_workflow(self, workflow_id: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM workflows WHERE workflow_id=?", (workflow_id,))
+        return cur.rowcount == 1
+
+    def get_workflow(self, workflow_id: str):
+        return self.conn.execute(
+            "SELECT * FROM workflows WHERE workflow_id=?", (workflow_id,)).fetchone()
+
+    def get_workflow_by_name(self, name: str):
+        return self.conn.execute(
+            "SELECT * FROM workflows WHERE name=?", (name,)).fetchone()
+
+    def list_workflows(self):
+        return self.conn.execute(
+            "SELECT * FROM workflows ORDER BY updated_at DESC, rowid DESC").fetchall()
+
+    def latest_run_for(self, workflow_name: str):
+        return self.conn.execute(
+            "SELECT run_id, status FROM runs WHERE workflow_name=?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1", (workflow_name,)).fetchone()
+
+    def has_running_run(self, workflow_name: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM runs WHERE workflow_name=? AND status='RUNNING' LIMIT 1",
+            (workflow_name,)).fetchone() is not None
+
+    def count_active_runs(self, stale_after: float = DEFAULT_STALE_AFTER) -> int:
+        """RUNNING runs whose engine is alive. Crashed runs use no resources."""
+        now = time.time()
+        rows = self.conn.execute("SELECT * FROM runs WHERE status='RUNNING'").fetchall()
+        return sum(1 for r in rows if not run_looks_crashed(r, stale_after, now))
 
 class RunRecorder:
     """Binds a StateStore to one run, matching the scheduler's Recorder interface."""

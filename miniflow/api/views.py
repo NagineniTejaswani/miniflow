@@ -77,3 +77,21 @@ def attempt_view(a) -> dict:
         "started_at": a["started_at"], "finished_at": a["finished_at"],
         "duration_seconds": seconds(a["started_at"], a["finished_at"]),
     }
+
+def workflow_summary(store, row) -> dict:
+    try:
+        job_count = len(parse_workflow(row["yaml"]).jobs)
+    except WorkflowError:
+        job_count = None
+    last = store.latest_run_for(row["name"])
+    return {
+        "workflow_id": row["workflow_id"], "name": row["name"], "job_count": job_count,
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "last_run_id": last["run_id"] if last else None,
+        "last_run_status": last["status"] if last else None,
+        "has_running_run": store.has_running_run(row["name"]),
+    }
+
+
+def workflow_detail(store, row) -> dict:
+    return {**workflow_summary(store, row), "yaml": row["yaml"]}

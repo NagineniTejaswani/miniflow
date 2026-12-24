@@ -9,6 +9,15 @@ from . import views
 from .deps import open_store
 from .schemas import (AttemptView, Dashboard, JobNode, RunDetail, RunList,
                       RunStatus, ValidateRequest, ValidateResult)
+import sqlite3
+import time
+from pathlib import Path
+
+from fastapi import Response
+
+from .schemas import (ActionResult, StartedRun, StartRunRequest, WorkflowDetail,
+                      WorkflowSave, WorkflowSummary)
+from .starter import begin_run, parse_or_422
 
 router = APIRouter(prefix="/api")
 
@@ -95,3 +104,144 @@ def dashboard(request: Request):
     return {"totals": totals, "running": totals.get("RUNNING", 0),
             "failed_last_24h": failed_24h, "recent": recent,
             "needs_attention": attention[:10]}
+
+# ---------- saved workflows ----------
+
+@router.get("/workflows", response_model=list[WorkflowSummary])
+def list_workflows(request: Request):
+    with open_store(request) as store:
+        return [views.workflow_summary(store, r) for r in store.list_workflows()]
+
+
+@router.post("/workflows", response_model=WorkflowDetail, status_code=201)
+def create_workflow(body: WorkflowSave, request: Request):
+    wf = parse_or_422(body.yaml)
+    with open_store(request) as store:
+        if store.get_workflow_by_name(wf.name):
+            raise HTTPException(409, f"A workflow named '{wf.name}' already exists")
+        try:
+            wid = store.create_workflow(wf.name, body.yaml)
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, f"A workflow named '{wf.name}' already exists")
+        return views.workflow_detail(store, store.get_workflow(wid))
+
+
+def _workflow_or_404(store, workflow_id: str):
+    row = store.get_workflow(workflow_id)
+    if row is None:
+        raise HTTPException(404, f"Unknown workflow: {workflow_id}")
+    return row
+
+
+@router.get("/workflows/{workflow_id}", response_model=WorkflowDetail)
+def get_workflow(workflow_id: str, request: Request):
+    with open_store(request) as store:
+        return views.workflow_detail(store, _workflow_or_404(store, workflow_id))
+
+
+@router.put("/workflows/{workflow_id}", response_model=WorkflowDetail)
+def update_workflow(workflow_id: str, body: WorkflowSave, request: Request):
+    wf = parse_or_422(body.yaml)
+    with open_store(request) as store:
+        row = _workflow_or_404(store, workflow_id)
+        if store.has_running_run(row["name"]):
+            raise HTTPException(409, "This workflow has a running run. "
+                                     "Wait for it to finish or cancel it first.")
+        other = store.get_workflow_by_name(wf.name)
+        if other and other["workflow_id"] != workflow_id:
+            raise HTTPException(409, f"A workflow named '{wf.name}' already exists")
+        try:
+            store.update_workflow(workflow_id, wf.name, body.yaml)
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, f"A workflow named '{wf.name}' already exists")
+        return views.workflow_detail(store, store.get_workflow(workflow_id))
+
+
+@router.delete("/workflows/{workflow_id}", status_code=204)
+def delete_workflow(workflow_id: str, request: Request):
+    with open_store(request) as store:
+        row = _workflow_or_404(store, workflow_id)
+        if store.has_running_run(row["name"]):
+            raise HTTPException(409, "This workflow has a running run. "
+                                     "Wait for it to finish or cancel it first.")
+        store.delete_workflow(workflow_id)       # run history is kept
+    return Response(status_code=204)
+
+
+# ---------- starting runs ----------
+
+@router.post("/workflows/{workflow_id}/runs", response_model=StartedRun, status_code=202)
+def start_run(workflow_id: str, request: Request, body: Optional[StartRunRequest] = None):
+    body = body or StartRunRequest()
+    with open_store(request) as store:
+        row = _workflow_or_404(store, workflow_id)
+        inputs = {f.name: f.content.encode("utf-8") for f in body.inputs}
+        run_id = begin_run(request, store, row["yaml"], body.max_concurrency, inputs)
+    return {"run_id": run_id, "status": "RUNNING"}
+
+
+@router.post("/runs/{run_id}/rerun", response_model=StartedRun, status_code=202)
+def rerun(run_id: str, request: Request):
+    """A NEW run from the old run's YAML snapshot and saved inputs."""
+    with open_store(request) as store:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"Unknown run: {run_id}")
+        if run["status"] == "RUNNING":
+            raise HTTPException(409, "This run is still active. Cancel it or wait for it.")
+        old_inputs = Path(request.app.state.runs_dir).resolve() / run_id / "inputs"
+        inputs = ({p.name: p.read_bytes() for p in old_inputs.iterdir() if p.is_file()}
+                  if old_inputs.is_dir() else {})
+        new_id = begin_run(request, store, run["workflow_yaml"],
+                           run["max_concurrency"], inputs)
+    return {"run_id": new_id, "status": "RUNNING"}
+
+
+# ---------- cancel and recover ----------
+
+@router.post("/runs/{run_id}/cancel", response_model=ActionResult)
+def cancel_run(run_id: str, request: Request):
+    now = _now()
+    with open_store(request) as store:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"Unknown run: {run_id}")
+        if run["status"] != "RUNNING":
+            raise HTTPException(409, f"Run is already {run['status']}; too late to cancel.")
+        if run_looks_crashed(run, now=now.timestamp()):
+            raise HTTPException(409, "The engine is not responding. Use Recover first.")
+        if run["cancel_requested"]:
+            return {"ok": True, "run_id": run_id,
+                    "message": "Cancellation was already requested."}
+        if not store.request_cancel(run_id):         # the database has the final word
+            raise HTTPException(409, "The run finished just now; too late to cancel.")
+    return {"ok": True, "run_id": run_id,
+            "message": "Cancel requested. The engine will stop the jobs shortly."}
+
+
+RECOVER_COOLDOWN = 20.0          # seconds
+
+
+@router.post("/runs/{run_id}/recover", response_model=ActionResult, status_code=202)
+def recover_run(run_id: str, request: Request):
+    now = _now()
+    with open_store(request) as store:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"Unknown run: {run_id}")
+        if not run_looks_crashed(run, now=now.timestamp()):
+            raise HTTPException(409, "Nothing to recover: the run is finished, "
+                                     "or its engine is still alive.")
+    state = request.app.state
+    with state.start_lock:
+        last = state.recovering.get(run_id)
+        if last is not None and time.monotonic() - last < RECOVER_COOLDOWN:
+            raise HTTPException(409, "Recovery was just started for this run.")
+        state.recovering[run_id] = time.monotonic()
+        try:
+            state.launcher.recover(run_id)
+        except Exception as e:
+            state.recovering.pop(run_id, None)
+            raise HTTPException(500, f"Could not start recovery: {e}")
+    return {"ok": True, "run_id": run_id,
+            "message": "Recovery started. Finished jobs will be adopted, not rerun."}
