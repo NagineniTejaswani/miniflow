@@ -231,6 +231,33 @@ def serve(
     typer.echo(f"MiniFlow API: http://127.0.0.1:{port}/docs  (local only)")
     uvicorn.run("miniflow.api.app:app", host="127.0.0.1", port=port)
 
+@app.command(hidden=True)
+def execute(
+    run_id: str,
+    runs_dir: str = typer.Option("runs", "--runs-dir"),
+) -> None:
+    """(internal) Execute a run that already exists in the database."""
+    store = _open_store(runs_dir)
+    run = store.get_run(run_id)
+    if run is None or run["status"] != "RUNNING":
+        typer.secho(f"✗ Run {run_id} does not exist or is not RUNNING",
+                    fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if any(j["state"] != "PENDING" for j in store.get_jobs(run_id)):
+        typer.secho(f"✗ Run {run_id} has already started. Use `recover` instead.",
+                    fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    workflow = parse_workflow(run["workflow_yaml"])        # the snapshot
+    scheduler = Scheduler.from_workflow(
+        workflow, max_concurrency=run["max_concurrency"], recorder=store.recorder(run_id))
+    _execute(scheduler, runs_dir, run_id,
+             DockerJobExecutor(workspace=run["workspace"], run_id=run_id, retain=True))
+    typer.echo(f"Workflow: {workflow.name}\n")
+    code = _report(workflow, scheduler)
+    if code:
+        raise typer.Exit(code=code)
+
 @app.command()
 def run(
     path: str,
