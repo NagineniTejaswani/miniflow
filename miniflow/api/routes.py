@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import Response
 
 from .schemas import (ActionResult, StartedRun, StartRunRequest, WorkflowDetail,
-                      WorkflowSave, WorkflowSummary)
+                      WorkflowSave, WorkflowSummary, Limits)
 from .starter import begin_run, parse_or_422
 
 router = APIRouter(prefix="/api")
@@ -110,7 +110,8 @@ def dashboard(request: Request):
 @router.get("/workflows", response_model=list[WorkflowSummary])
 def list_workflows(request: Request):
     with open_store(request) as store:
-        return [views.workflow_summary(store, r) for r in store.list_workflows()]
+        counts = store.workflow_run_counts()
+        return [views.workflow_summary(store, r, counts) for r in store.list_workflows()]
 
 
 @router.post("/workflows", response_model=WorkflowDetail, status_code=201)
@@ -245,3 +246,15 @@ def recover_run(run_id: str, request: Request):
             raise HTTPException(500, f"Could not start recovery: {e}")
     return {"ok": True, "run_id": run_id,
             "message": "Recovery started. Finished jobs will be adopted, not rerun."}
+
+@router.get("/limits", response_model=Limits)
+def limits(request: Request):
+    with open_store(request) as store:
+        return {"max_active_runs": request.app.state.max_active_runs,
+                "active_runs": store.count_active_runs()}
+
+
+@router.get("/workflow-names", response_model=list[str])
+def workflow_names(request: Request):
+    with open_store(request) as store:
+        return store.distinct_workflow_names()

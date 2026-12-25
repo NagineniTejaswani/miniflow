@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client.js";
 import EmptyState from "../components/EmptyState.jsx";
 import ErrorBox from "../components/ErrorBox.jsx";
@@ -11,27 +12,29 @@ const STATUSES = ["RUNNING", "SUCCESS", "FAILED", "CANCELLED"];
 const PAGE_SIZE = 20;
 
 export default function Runs() {
-    const [status, setStatus] = useState("");
-    const [workflow, setWorkflow] = useState("");
-    const [draft, setDraft] = useState(""); // what is typed, applied on submit
+    const [params, setParams] = useSearchParams(); // filters live in the URL
+    const status = params.get("status") ?? "";
+    const workflow = params.get("workflow") ?? "";
     const [offset, setOffset] = useState(0);
 
+    const names = useApi(() => api.workflowNames(), []);
     const { data, error, loading, reload } = useApi(
         () => api.listRuns({ status, workflow, limit: PAGE_SIZE, offset }),
         [status, workflow, offset],
         { refreshMs: 3000 },
     );
 
-    function changeStatus(value) {
-        setStatus(value);
+    function setFilter(key, value) {
+        const next = new URLSearchParams(params);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        setParams(next);
         setOffset(0); // a new filter starts from page one
     }
 
-    function applyWorkflow(event) {
-        event.preventDefault();
-        setWorkflow(draft.trim());
-        setOffset(0);
-    }
+    // Keep the selected name selectable even if it is not in the list (e.g. from a link).
+    const options = names.data ?? [];
+    const nameOptions = workflow && !options.includes(workflow) ? [workflow, ...options] : options;
 
     return (
         <div>
@@ -39,20 +42,18 @@ export default function Runs() {
             <div className="filters">
                 <label>
                     Status{" "}
-                    <select value={status} onChange={(e) => changeStatus(e.target.value)}>
+                    <select value={status} onChange={(e) => setFilter("status", e.target.value)}>
                         <option value="">All</option>
-                        {STATUSES.map((s) => (
-                            <option key={s} value={s}>{s}</option>
-                        ))}
+                        {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
                     </select>
                 </label>
-                <form onSubmit={applyWorkflow}>
-                    <label>
-                        Workflow name (exact){" "}
-                        <input value={draft} onChange={(e) => setDraft(e.target.value)} />
-                    </label>
-                    <button type="submit">Apply</button>
-                </form>
+                <label>
+                    Workflow{" "}
+                    <select value={workflow} onChange={(e) => setFilter("workflow", e.target.value)}>
+                        <option value="">All</option>
+                        {nameOptions.map((n) => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                </label>
             </div>
 
             <ErrorBox error={error} onRetry={reload} />

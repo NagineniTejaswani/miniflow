@@ -69,4 +69,7 @@ export const api = {
     recoverRun: (runId) => request("POST", `/runs/${runId}/recover`),
     rerunRun: (runId) => request("POST", `/runs/${runId}/rerun`),
     validate: (yaml) => request("POST", "/workflows/validate", { yaml }),
+    getWorkflow: (id) => request("GET", `/workflows/${id}`),
+    limits: () => request("GET", "/limits"),
+    workflowNames: () => request("GET", "/workflow-names"),
 };

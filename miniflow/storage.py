@@ -340,6 +340,26 @@ class StateStore:
         rows = self.conn.execute("SELECT * FROM runs WHERE status='RUNNING'").fetchall()
         return sum(1 for r in rows if not run_looks_crashed(r, stale_after, now))
 
+    def workflow_run_counts(self, stale_after: float = DEFAULT_STALE_AFTER) -> dict:
+        """{workflow_name: {"total", "active", "crashed"}} in two queries."""
+        counts: dict[str, dict[str, int]] = {}
+        for r in self.conn.execute(
+                "SELECT workflow_name, COUNT(*) AS n FROM runs GROUP BY workflow_name"):
+            counts[r["workflow_name"]] = {"total": r["n"], "active": 0, "crashed": 0}
+        now = time.time()
+        for r in self.conn.execute(
+                "SELECT workflow_name, status, heartbeat_at FROM runs WHERE status='RUNNING'"):
+            key = "crashed" if run_looks_crashed(r, stale_after, now) else "active"
+            counts[r["workflow_name"]][key] += 1
+        return counts
+
+    def distinct_workflow_names(self) -> list[str]:
+        """Names of saved workflows plus any name that has run history."""
+        rows = self.conn.execute(
+            "SELECT workflow_name AS n FROM runs UNION SELECT name AS n FROM workflows"
+            " ORDER BY n").fetchall()
+        return [r["n"] for r in rows]
+
 class RunRecorder:
     """Binds a StateStore to one run, matching the scheduler's Recorder interface."""
 

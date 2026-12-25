@@ -110,6 +110,9 @@ class WorkflowSummary(BaseModel):
     last_run_id: Optional[str]
     last_run_status: Optional[str]
     has_running_run: bool
+    active_runs: int
+    crashed_runs: int
+    total_runs: int
 
 
 class WorkflowDetail(WorkflowSummary):
@@ -151,3 +154,7 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     run_id: Optional[str] = None
+
+class Limits(BaseModel):
+    max_active_runs: int
+    active_runs: int
