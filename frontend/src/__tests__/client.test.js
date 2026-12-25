@@ -41,3 +41,8 @@ test("startRun posts to the workflow's runs endpoint", async () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/workflows/w1/runs");
     expect(fetchMock.mock.calls[0][1].method).toBe("POST");
 });
+
+test.each([502, 503, 504])("a proxy error %i is reported as API unreachable", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Bad Gateway", { status })));
+    await expect(api.listRuns()).rejects.toMatchObject({ status: 0, message: /Cannot reach/ });
+});

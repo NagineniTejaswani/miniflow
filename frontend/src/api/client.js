@@ -14,6 +14,11 @@ function messageFrom(body, status) {
     return `Request failed (${status})`;
 }
 
+// A proxy in front of a dead API answers with these instead of failing the fetch.
+const API_DOWN = new Set([502, 503, 504]);
+const API_DOWN_MESSAGE =
+    "Cannot reach the MiniFlow API.";
+
 async function request(method, path, body) {
     const options = { method };
     if (body !== undefined) {
@@ -25,8 +30,10 @@ async function request(method, path, body) {
     try {
         response = await fetch(`/api${path}`, options);
     } catch {
-        throw new ApiError(0, "Cannot reach the MiniFlow API. Is `python -m miniflow serve` running?");
+        throw new ApiError(0, API_DOWN_MESSAGE);
     }
+
+    if (API_DOWN.has(response.status)) throw new ApiError(0, API_DOWN_MESSAGE);
 
     if (response.status === 204) return null;
 
