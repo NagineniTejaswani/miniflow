@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { api } from "../api/client.js";
 import EmptyState from "../components/EmptyState.jsx";
 import ErrorBox from "../components/ErrorBox.jsx";
@@ -9,19 +9,22 @@ import { useApi } from "../hooks/useApi.js";
 import { formatTime } from "../utils/format.js";
 
 export default function Workflows() {
-    const navigate = useNavigate();
-    const { data, error, loading, reload } = useApi(() => api.listWorkflows(), [], { refreshMs: 5000 });
+    const { data, error, loading, reload } = useApi(() => api.listWorkflows(), [], { refreshMs: 3000 });
     const [busyId, setBusyId] = useState(null);
     const [actionError, setActionError] = useState(null);
+    const [notice, setNotice] = useState(null);
 
     async function startRun(workflow) {
         setBusyId(workflow.workflow_id);
         setActionError(null);
+        setNotice(null);
         try {
             const started = await api.startRun(workflow.workflow_id);
-            navigate(`/runs/${started.run_id}`); // the run page already exists (Phase 2 rule)
+            setNotice({ text: `Started a run of "${workflow.name}".`, runId: started.run_id });
+            reload(); // the Active count goes up right away
         } catch (e) {
-            setActionError(e); // e.g. "3 runs are already active"
+            setActionError(e);
+        } finally {
             setBusyId(null);
         }
     }
@@ -47,6 +50,11 @@ export default function Workflows() {
                 <Link className="btn" to="/workflows/new">New workflow</Link>
             </div>
 
+            {notice && (
+                <div className="notice">
+                    {notice.text} <Link to={`/runs/${notice.runId}`}>Open it</Link>
+                </div>
+            )}
             <ErrorBox error={actionError} />
             <ErrorBox error={error} onRetry={reload} />
             {loading && !data && <Loading />}
@@ -59,7 +67,7 @@ export default function Workflows() {
                 <table className="table">
                     <thead>
                         <tr>
-                            <th>Name</th><th>Jobs</th><th>Last run</th><th>Updated</th><th>Actions</th>
+                            <th>Name</th><th>Jobs</th><th>Active</th><th>Runs</th><th>Last run</th><th>Updated</th><th>Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -68,11 +76,14 @@ export default function Workflows() {
                                 <td><Link to={`/workflows/${w.workflow_id}`}>{w.name}</Link></td>
                                 <td>{w.job_count ?? "?"}</td>
                                 <td>
+                                    {w.active_runs > 0 ? <strong>{w.active_runs} running</strong> : "0"}
+                                    {w.crashed_runs > 0 && <span className="badge badge-crashed">{w.crashed_runs} not responding</span>}
+                                </td>
+                                <td>{w.total_runs}</td>
+                                <td>
                                     {w.last_run_id ? (
                                         <Link to={`/runs/${w.last_run_id}`}><StatusBadge status={w.last_run_status} /></Link>
-                                    ) : (
-                                        "—"
-                                    )}
+                                    ) : "—"}
                                 </td>
                                 <td>{formatTime(w.updated_at)}</td>
                                 <td className="actions">

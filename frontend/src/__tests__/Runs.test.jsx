@@ -5,7 +5,8 @@ import { api } from "../api/client.js";
 import Runs from "../pages/Runs.jsx";
 import { run } from "../test/fixtures.js";
 
-vi.mock("../api/client.js", () => ({ api: { listRuns: vi.fn() } }));
+vi.mock("../api/client.js", () => ({ api: { listRuns: vi.fn(), workflowNames: vi.fn() } }));
+beforeEach(() => api.workflowNames.mockResolvedValue(["pipe", "orders"]));
 
 const page = (items, total = items.length, offset = 0) => ({ items, total, limit: 20, offset });
 const show = () => render(<MemoryRouter><Runs /></MemoryRouter>);
@@ -36,4 +37,19 @@ test("shows an empty message when nothing matches", async () => {
     api.listRuns.mockResolvedValue(page([], 0));
     show();
     expect(await screen.findByText(/no runs match/i)).toBeInTheDocument();
+});
+
+test("choosing a workflow from the dropdown filters by its name", async () => {
+    api.listRuns.mockResolvedValue(page([run()]));
+    show();
+    await screen.findByRole("link", { name: "r1" });
+    await userEvent.selectOptions(screen.getByLabelText(/workflow/i), "orders");
+    expect(api.listRuns).toHaveBeenLastCalledWith(expect.objectContaining({ workflow: "orders", offset: 0 }));
+});
+
+test("a workflow from the URL is preselected", async () => {
+    api.listRuns.mockResolvedValue(page([run()]));
+    render(<MemoryRouter initialEntries={["/runs?workflow=pipe"]}><Runs /></MemoryRouter>);
+    await screen.findByRole("link", { name: "r1" });
+    expect(api.listRuns).toHaveBeenCalledWith(expect.objectContaining({ workflow: "pipe" }));
 });

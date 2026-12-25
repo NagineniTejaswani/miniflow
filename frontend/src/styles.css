@@ -227,3 +227,17 @@ select {
     background: #fef3c7;
     color: #92400e;
 }
+
+.stats {
+    margin: 0 0 16px;
+    color: #374151;
+}
+
+.notice {
+    background: #ecfdf5;
+    border: 1px solid #6ee7b7;
+    color: #065f46;
+    padding: 10px 14px;
+    border-radius: 6px;
+    margin-bottom: 12px;
+}

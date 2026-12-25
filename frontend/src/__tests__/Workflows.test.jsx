@@ -22,15 +22,6 @@ function show() {
 
 afterEach(() => vi.restoreAllMocks());
 
-test("Run starts a run and opens its page", async () => {
-    api.listWorkflows.mockResolvedValue([workflow()]);
-    api.startRun.mockResolvedValue({ run_id: "new1", status: "RUNNING" });
-    show();
-    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
-    expect(api.startRun).toHaveBeenCalledWith("w1");
-    expect(await screen.findByText("RUN PAGE")).toBeInTheDocument();
-});
-
 test("shows the API's message when the run cap is reached", async () => {
     api.listWorkflows.mockResolvedValue([workflow()]);
     api.startRun.mockRejectedValue(new Error("3 runs are already active."));
@@ -61,4 +52,25 @@ test("empty list explains what to do", async () => {
     api.listWorkflows.mockResolvedValue([]);
     show();
     expect(await screen.findByText(/no workflows yet/i)).toBeInTheDocument();
+});
+
+test("Run starts a run, stays on the page and refreshes the counts", async () => {
+    api.listWorkflows.mockResolvedValue([workflow()]);
+    api.startRun.mockResolvedValue({ run_id: "new1", status: "RUNNING" });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+    expect(api.startRun).toHaveBeenCalledWith("w1");
+    expect(await screen.findByText(/started a run of "pipe"/i)).toBeInTheDocument();
+    expect(screen.queryByText("RUN PAGE")).not.toBeInTheDocument();
+    expect(api.listWorkflows).toHaveBeenCalledTimes(2);          // reloaded
+});
+
+test("shows how many runs of each workflow are active", async () => {
+    api.listWorkflows.mockResolvedValue([
+        workflow({ active_runs: 2, total_runs: 7 }),
+        workflow({ workflow_id: "w2", name: "orders", crashed_runs: 1 }),
+    ]);
+    show();
+    expect(await screen.findByText("2 running")).toBeInTheDocument();
+    expect(screen.getByText("1 not responding")).toBeInTheDocument();
 });

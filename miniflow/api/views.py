@@ -78,7 +78,10 @@ def attempt_view(a) -> dict:
         "duration_seconds": seconds(a["started_at"], a["finished_at"]),
     }
 
-def workflow_summary(store, row) -> dict:
+def workflow_summary(store, row, counts=None) -> dict:
+    """`counts` can be passed in so a list does not recompute it for every row."""
+    counts = store.workflow_run_counts() if counts is None else counts
+    c = counts.get(row["name"], {"total": 0, "active": 0, "crashed": 0})
     try:
         job_count = len(parse_workflow(row["yaml"]).jobs)
     except WorkflowError:
@@ -90,8 +93,9 @@ def workflow_summary(store, row) -> dict:
         "last_run_id": last["run_id"] if last else None,
         "last_run_status": last["status"] if last else None,
         "has_running_run": store.has_running_run(row["name"]),
+        "active_runs": c["active"], "crashed_runs": c["crashed"], "total_runs": c["total"],
     }
 
 
-def workflow_detail(store, row) -> dict:
-    return {**workflow_summary(store, row), "yaml": row["yaml"]}
+def workflow_detail(store, row, counts=None) -> dict:
+    return {**workflow_summary(store, row, counts), "yaml": row["yaml"]}
