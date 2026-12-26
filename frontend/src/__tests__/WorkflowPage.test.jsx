@@ -51,20 +51,23 @@ test("Cancel appears only for runs the API says can be cancelled", async () => {
     expect(screen.getAllByRole("button", { name: "Re-run" })).toHaveLength(1); // only the finished one
 });
 
-test("Run stays on the page, confirms, and reloads the data", async () => {
+test("Run opens the dialog, starts the run, stays on the page and reloads", async () => {
     api.startRun.mockResolvedValue({ run_id: "new1", status: "RUNNING" });
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Run" }));
-    expect(api.startRun).toHaveBeenCalledWith("w1");
+    await userEvent.click(screen.getByRole("button", { name: "Start run" }));
+    expect(api.startRun).toHaveBeenCalledWith("w1", { max_concurrency: 4, inputs: [] });
     expect(await screen.findByText(/started run new1/i)).toBeInTheDocument();
     expect(api.getWorkflow).toHaveBeenCalledTimes(2);
 });
 
-test("shows the API message when the slots are full", async () => {
+test("the slots-full message appears in the dialog, which stays open", async () => {
     api.startRun.mockRejectedValue(new Error("3 runs are already active."));
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start run" }));
     expect(await screen.findByText(/3 runs are already active/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 
 test("Cancel and Re-run call the API for that run", async () => {

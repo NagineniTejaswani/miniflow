@@ -60,7 +60,7 @@ export default function Workflows() {
             {loading && !data && <Loading />}
             {data && data.length === 0 && (
                 <EmptyState title="No workflows yet">
-                    <p>Workflow creation arrives in Phase 4. For now, save one with the seed script.</p>
+                    <p><Link to="/workflows/new">Create your first workflow</Link>, or start from a template.</p>
                 </EmptyState>
             )}
             {data && data.length > 0 && (
@@ -87,7 +87,7 @@ export default function Workflows() {
                                 </td>
                                 <td>{formatTime(w.updated_at)}</td>
                                 <td className="actions">
-                                    <button disabled={busyId === w.workflow_id} onClick={() => startRun(w)}>Run</button>
+                                    <button title="Run with defaults. Open the workflow to attach input files." disabled={busyId === w.workflow_id} onClick={() => startRun(w)}>Run</button>
                                     <button
                                         disabled={busyId === w.workflow_id || w.has_running_run}
                                         title={w.has_running_run ? "A run is active" : ""}
