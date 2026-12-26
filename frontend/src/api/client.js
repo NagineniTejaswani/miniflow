@@ -72,4 +72,6 @@ export const api = {
     getWorkflow: (id) => request("GET", `/workflows/${id}`),
     limits: () => request("GET", "/limits"),
     workflowNames: () => request("GET", "/workflow-names"),
+    createWorkflow: (yaml) => request("POST", "/workflows", { yaml }),
+    updateWorkflow: (id, yaml) => request("PUT", `/workflows/${id}`, { yaml }),
 };

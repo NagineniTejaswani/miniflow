@@ -7,6 +7,7 @@ import Loading from "../components/Loading.jsx";
 import Pagination from "../components/Pagination.jsx";
 import RunsTable from "../components/RunsTable.jsx";
 import { useApi } from "../hooks/useApi.js";
+import RunDialog from "../components/RunDialog.jsx";
 
 const PAGE_SIZE = 20;
 
@@ -17,6 +18,7 @@ export default function WorkflowPage() {
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState(null);
     const [actionError, setActionError] = useState(null);
+    const [showRun, setShowRun] = useState(false);
 
     const wf = useApi(() => api.getWorkflow(workflowId), [workflowId], { refreshMs: 3000 });
     const name = wf.data?.name;
@@ -74,13 +76,25 @@ export default function WorkflowPage() {
             <div className="page-head">
                 <h1>{w.name}</h1>
                 <div className="actions">
-                    <button disabled={busy} onClick={() => act(() => api.startRun(workflowId), started)}>Run</button>
+                    <button disabled={busy} onClick={() => setShowRun(true)}>Run</button>
                     <Link className="btn" to={`/workflows/${workflowId}/edit`}>Edit YAML</Link>
                     <button disabled={busy || w.has_running_run} onClick={remove}
                         title={w.has_running_run ? "A run is active" : ""}>
                         Delete
                     </button>
                 </div>
+                {showRun && (
+                    <RunDialog
+                        title={`Run ${w.name}`}
+                        onClose={() => setShowRun(false)}
+                        onSubmit={async (body) => {
+                            const r = await api.startRun(workflowId, body);
+                            setNotice(started(r));
+                            setOffset(0);
+                            refreshAll();
+                        }}
+                    />
+                )}
             </div>
 
             <p className="stats">
