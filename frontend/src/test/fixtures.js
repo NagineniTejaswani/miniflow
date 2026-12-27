@@ -26,3 +26,19 @@ export const workflow = (overrides = {}) => ({
     total_runs: 0,
     ...overrides,
 });
+
+export const jobView = (o = {}) => ({
+    job_id: "a", state: "SUCCESS", needs: [], image: "alpine:3.20", attempts: 1,
+    started_at: "2026-01-01T10:00:00+00:00", finished_at: "2026-01-01T10:00:02+00:00",
+    duration_seconds: 2, message: "ok", failure_kind: null, ...o,
+});
+
+export const runDetail = (o = {}) => ({
+    ...run(), max_concurrency: 4, job_counts: {}, jobs: [jobView()], ...o,
+});
+
+export const attempt = (o = {}) => ({
+    attempt_no: 1, status: "SUCCESS", exit_code: 0, failure_kind: null, message: "ok",
+    stdout: "hello", stderr: "", started_at: "2026-01-01T10:00:00+00:00",
+    finished_at: "2026-01-01T10:00:02+00:00", duration_seconds: 2, ...o,
+});
