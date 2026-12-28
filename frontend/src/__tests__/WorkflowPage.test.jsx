@@ -85,3 +85,15 @@ test("unknown workflow shows the API error", async () => {
     show();
     expect(await screen.findByText(/Unknown workflow/)).toBeInTheDocument();
 });
+
+// WorkflowPage.test.jsx
+test("the workflow page's Run dialog shows the same declared inputs", async () => {
+    api.getWorkflow.mockResolvedValue({
+        ...workflow({ inputs: [spec({ id: "notes", filename: "notes.txt", accept: [".txt"] })] }), yaml: ""
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+    expect(screen.getByLabelText("Input notes")).toBeInTheDocument();
+    expect(screen.getByText(/still needed: notes/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start run" })).toBeDisabled();
+});

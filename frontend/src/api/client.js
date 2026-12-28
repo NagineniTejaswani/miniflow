@@ -1,10 +1,3 @@
-export class ApiError extends Error {
-    constructor(status, message) {
-        super(message);
-        this.status = status; // 0 = could not reach the server
-    }
-}
-
 // FastAPI sends errors in a few shapes; turn them all into one readable string.
 function messageFrom(body, status) {
     const detail = body && body.detail;
@@ -43,7 +36,7 @@ async function request(method, path, body) {
     } catch {
         /* body was not JSON */
     }
-    if (!response.ok) throw new ApiError(response.status, messageFrom(data, response.status));
+    if (!response.ok) throw new ApiError(response.status, messageFrom(data, response.status), errorsFrom(data));
     return data;
 }
 
@@ -74,4 +67,19 @@ export const api = {
     workflowNames: () => request("GET", "/workflow-names"),
     createWorkflow: (yaml) => request("POST", "/workflows", { yaml }),
     updateWorkflow: (id, yaml) => request("PUT", `/workflows/${id}`, { yaml }),
+    rerunRun: (runId, body) => request("POST", `/runs/${runId}/rerun`, body),
+    runInputs: (runId) => request("GET", `/runs/${runId}/inputs`),
 };
+
+export class ApiError extends Error {
+    constructor(status, message, errors = []) {
+        super(message);
+        this.status = status;
+        this.errors = errors; // every problem the gate found (may be empty)
+    }
+}
+
+function errorsFrom(body) {
+    const detail = body && body.detail;
+    return detail && Array.isArray(detail.errors) ? detail.errors : [];
+}

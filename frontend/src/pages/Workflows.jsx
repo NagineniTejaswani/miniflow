@@ -7,12 +7,15 @@ import Loading from "../components/Loading.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 import { useApi } from "../hooks/useApi.js";
 import { formatTime } from "../utils/format.js";
+import WorkflowRunDialog from "../components/WorkflowRunDialog.jsx";
 
 export default function Workflows() {
     const { data, error, loading, reload } = useApi(() => api.listWorkflows(), [], { refreshMs: 3000 });
     const [busyId, setBusyId] = useState(null);
     const [actionError, setActionError] = useState(null);
     const [notice, setNotice] = useState(null);
+    const [dialogFor, setDialogFor] = useState(null);
+
 
     async function startRun(workflow) {
         setBusyId(workflow.workflow_id);
@@ -41,6 +44,11 @@ export default function Workflows() {
         } finally {
             setBusyId(null);
         }
+    }
+
+    function onRun(workflow) {
+        if (workflow.inputs.length > 0) setDialogFor(workflow); // something to ask: same dialog as everywhere
+        else startRun(workflow);
     }
 
     return (
@@ -87,7 +95,10 @@ export default function Workflows() {
                                 </td>
                                 <td>{formatTime(w.updated_at)}</td>
                                 <td className="actions">
-                                    <button title="Run with defaults. Open the workflow to attach input files." disabled={busyId === w.workflow_id} onClick={() => startRun(w)}>Run</button>
+                                    <button disabled={busyId === w.workflow_id} onClick={() => onRun(w)}
+                                        title="Run. Workflows with inputs open a dialog first.">
+                                        {w.inputs.length > 0 ? "Run…" : "Run"}
+                                    </button>
                                     <button
                                         disabled={busyId === w.workflow_id || w.has_running_run}
                                         title={w.has_running_run ? "A run is active" : ""}
@@ -100,6 +111,16 @@ export default function Workflows() {
                         ))}
                     </tbody>
                 </table>
+            )}
+            {dialogFor && (
+                <WorkflowRunDialog
+                    workflow={dialogFor}
+                    onClose={() => setDialogFor(null)}
+                    onStarted={(started) => {
+                        setNotice({ text: `Started a run of "${dialogFor.name}".`, runId: started.run_id });
+                        reload();
+                    }}
+                />
             )}
         </div>
     );

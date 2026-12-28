@@ -11,6 +11,15 @@ MAX_YAML_CHARS = 256_000          # ~250 KB: stops giant pastes (see limitation 
 
 RunStatus = Literal["RUNNING", "SUCCESS", "FAILED", "CANCELLED"]
 
+class InputInfo(BaseModel):
+    id: str
+    type: str
+    filename: Optional[str]          # the name jobs see (None for 'files')
+    required: bool
+    description: str
+    accept: list[str]
+    max_files: int
+    default: Optional[str]
 
 # ---------- validate ----------
 class ValidateRequest(BaseModel):
@@ -23,13 +32,12 @@ class JobNode(BaseModel):
     needs: list[str]
     max_attempts: int
 
-
 class ValidateResult(BaseModel):
     valid: bool
     name: Optional[str] = None
     jobs: list[JobNode] = []
     errors: list[str] = []
-
+    inputs: list[InputInfo] = []
 
 # ---------- runs ----------
 class RunSummary(BaseModel):
@@ -62,6 +70,7 @@ class RunDetail(RunSummary):
     max_concurrency: int
     job_counts: dict[str, int]
     jobs: list[JobView]
+    inputs: list[InputInfo] = []
 
 
 class RunList(BaseModel):
@@ -113,6 +122,7 @@ class WorkflowSummary(BaseModel):
     active_runs: int
     crashed_runs: int
     total_runs: int
+    inputs: list[InputInfo]
 
 
 class WorkflowDetail(WorkflowSummary):
@@ -130,19 +140,50 @@ class InputFile(BaseModel):
             raise ValueError("file name may contain letters, digits, '.', '_' and '-' only")
         return v
 
+class UploadedFile(BaseModel):
+    name: str = Field(min_length=1, max_length=255)    # original name: only its extension is used
+    content: str
+
+
+class InputValue(BaseModel):
+    files: list[UploadedFile] = Field(default_factory=list, max_length=10)
+    text: Optional[str] = Field(default=None, max_length=10_000)
+
 
 class StartRunRequest(BaseModel):
     max_concurrency: int = Field(4, ge=1, le=8)
-    inputs: list[InputFile] = Field(default_factory=list, max_length=10)
+    inputs: list[InputFile] = Field(default_factory=list, max_length=10)   # additional files (unchanged)
+    values: dict[str, InputValue] = Field(default_factory=dict, max_length=20)
+    reuse_from: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
 
     @model_validator(mode="after")
     def _check_inputs(self):
         names = [f.name for f in self.inputs]
         if len(names) != len(set(names)):
             raise ValueError("duplicate input file names")
-        if sum(len(f.content) for f in self.inputs) > MAX_INPUT_CHARS:
+        total = (sum(len(f.content) for f in self.inputs)
+                 + sum(len(f.content) for v in self.values.values() for f in v.files))
+        if total > MAX_INPUT_CHARS:
             raise ValueError("input files are too large (5 MB limit)")
         return self
+
+
+class StoredFile(BaseModel):
+    name: str
+    size: int
+
+
+class StoredValue(BaseModel):
+    files: list[StoredFile]
+    text: Optional[str]
+
+
+class RunInputs(BaseModel):
+    values: dict[str, StoredValue]
+    extras: list[StoredFile]
+    declared: list[InputInfo] = []
+    workflow_name: str = ""
+    max_concurrency: int = 4
 
 
 class StartedRun(BaseModel):

@@ -1,7 +1,12 @@
-# Before running:
-#   1. Build the images once:  python scripts/build_images.py
-#   2. In the Run dialog, attach a file named exactly: orders.csv
+# Before running: build the images once with  python scripts/build_images.py
+
 name: orders-pipeline
+inputs:
+  orders:
+    type: file
+    filename: orders.csv
+    accept: [".csv"]
+    description: Daily orders export (columns order_id, product, quantity, price)
 jobs:
   validate:
     image: miniflow-validate:1

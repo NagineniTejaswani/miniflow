@@ -17,6 +17,11 @@ from .docker_executor import DockerContainerLookup, DockerJobExecutor
 from .parser import WorkflowError, load_workflow, parse_workflow
 from .recovery import prepare_recovery
 import sqlite3
+import re
+
+from .inputs import Provided, materialize_inputs, resolve_inputs
+
+_MAPPED = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)=(.+)$")
 
 @app.callback()
 def main() -> None:
@@ -249,6 +254,13 @@ def execute(
         raise typer.Exit(code=1)
 
     workflow = parse_workflow(run["workflow_yaml"])        # the snapshot
+    missing = _missing_inputs(workflow, Path(run["workspace"]))
+    if missing:
+        for m in missing:
+            typer.secho(f"✗ {m}", fg=typer.colors.RED, err=True)
+        store.jobs_cancelled(run_id, list(workflow.jobs))   # no job ever starts
+        store.run_finished(run_id, "FAILED")
+        raise typer.Exit(code=1)
     scheduler = Scheduler.from_workflow(
         workflow, max_concurrency=run["max_concurrency"], recorder=store.recorder(run_id))
     _execute(scheduler, runs_dir, run_id,
@@ -263,9 +275,11 @@ def run(
     path: str,
     max_concurrency: int = typer.Option(
         4, "--max-concurrency", "-j", min=1, help="Max jobs running at once"),
-    input_path: str = typer.Option(
-        None, "--input", "-i", help="File or folder copied into this run's workspace"),
     runs_dir: str = typer.Option("runs", "--runs-dir", help="Where run folders are created"),
+    inputs: list[str] = typer.Option(
+        None, "--input", "-i",
+        help="Declared input as id=path (repeatable), or one plain path copied as-is"),
+    sets: list[str] = typer.Option(None, "--set", help="Text input as id=value (repeatable)"),
 ) -> None:
     """Execute a workflow in Docker containers."""
     try:
@@ -274,11 +288,23 @@ def run(
         typer.secho(f"✗ Invalid: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    if input_path and not Path(input_path).exists():
-        typer.secho(f"✗ Input not found: {input_path}", fg=typer.colors.RED, err=True)
+    values, plain, problems = _collect_inputs(inputs, sets)
+    if len(plain) > 1:
+        problems.append("only one plain --input path is allowed; use --input id=path for declared inputs")
+    problems += [f"Input not found: {p}" for p in plain if not Path(p).exists()]
+    resolved, more = resolve_inputs(workflow.inputs, values, [])
+    problems += more
+    if problems:
+        for p in problems:
+            typer.secho(f"✗ {p}", fg=typer.colors.RED, err=True)
+        if plain and workflow.inputs:
+            typer.echo("Hint: a plain --input path is copied as-is. Declared inputs use "
+                       "--input id=path.", err=True)
         raise typer.Exit(code=1)
 
-    run_id, workspace = create_run_workspace(runs_dir, input_path)
+    run_id, workspace = create_run_workspace(runs_dir, plain[0] if plain else None)
+    materialize_inputs(Path(runs_dir).resolve() / run_id, workspace, resolved)
+
     store = StateStore(Path(runs_dir) / "miniflow.db")
     store.create_run(
         run_id, workflow.name, Path(path).read_text(encoding="utf-8"),
@@ -294,3 +320,43 @@ def run(
     code = _report(workflow, scheduler)
     if code:
         raise typer.Exit(code=code)
+
+def _collect_inputs(input_args, set_args):
+    """--input id=path / --set id=value -> (values, plain_paths, problems)."""
+    values: dict[str, Provided] = {}
+    plain: list[str] = []
+    problems: list[str] = []
+    for arg in input_args or []:
+        m = _MAPPED.match(arg)
+        if not m:
+            plain.append(arg)
+            continue
+        pid, raw = m.groups()
+        path = Path(raw)
+        if not path.is_file():
+            problems.append(f"{pid}: file not found: {raw}")
+            continue
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            problems.append(f"{pid}: {raw} is not a UTF-8 text file")
+            continue
+        values.setdefault(pid, Provided()).files.append((path.name, content))
+    for arg in set_args or []:
+        pid, sep, value = arg.partition("=")
+        if not sep:
+            problems.append(f"--set expects id=value, got '{arg}'")
+            continue
+        values.setdefault(pid, Provided()).text = value
+    return values, plain, problems
+
+def _missing_inputs(workflow, workspace: Path) -> list[str]:
+    missing = []
+    for pid, spec in workflow.inputs.items():
+        if not spec.required:
+            continue
+        if spec.type == "file" and not (workspace / spec.filename).is_file():
+            missing.append(f"{pid}: required file {spec.filename} is not in the workspace")
+        if spec.type == "text" and not spec.default and not (workspace / f"{pid}.txt").is_file():
+            missing.append(f"{pid}: required value is missing")
+    return missing

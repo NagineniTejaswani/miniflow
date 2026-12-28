@@ -10,6 +10,7 @@ import YamlEditor from "../components/YamlEditor.jsx";
 import { useApi } from "../hooks/useApi.js";
 import { useValidation } from "../hooks/useValidation.js";
 import { TEMPLATES } from "../templates/index.js";
+import InputsPreview from "../components/InputsPreview.jsx";
 
 export default function WorkflowEditor() {
     const { workflowId } = useParams(); // undefined on /workflows/new
@@ -115,7 +116,11 @@ export default function WorkflowEditor() {
                 <div>
                     <h2 className="tight">Dependency preview</h2>
                     {check.status === "valid" ? (
-                        <DependencyPreview jobs={check.result.jobs} />
+                        <>
+                            <DependencyPreview jobs={check.result.jobs} />
+                            <h2>Inputs</h2>
+                            <InputsPreview inputs={check.result.inputs} />
+                        </>
                     ) : (
                         <p className="muted">The preview appears when the YAML is valid.</p>
                     )}
@@ -123,13 +128,10 @@ export default function WorkflowEditor() {
             </div>
 
             {showRun && (
-                <RunDialog
-                    title={`Run ${loaded.data.name}`}
+                <WorkflowRunDialog
+                    workflow={loaded.data}
                     onClose={() => setShowRun(false)}
-                    onSubmit={async (body) => {
-                        await api.startRun(workflowId, body);
-                        navigate(`/workflows/${workflowId}`);
-                    }}
+                    onStarted={() => navigate(`/workflows/${workflowId}`)}
                 />
             )}
         </div>

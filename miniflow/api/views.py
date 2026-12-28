@@ -37,12 +37,14 @@ def run_detail(store, run, now: datetime) -> dict:
     # The graph (needs, image) comes from the run's own YAML snapshot, never from a file on disk.
     needs: dict[str, list[str]] = {}
     images: dict[str, str] = {}
+    inputs: list[dict] = []
     try:
         workflow = parse_workflow(run["workflow_yaml"])
         needs = {n: j.needs for n, j in workflow.jobs.items()}
         images = {n: j.image for n, j in workflow.jobs.items()}
+        inputs = input_infos(workflow)
     except WorkflowError:
-        pass                                   # old or odd snapshot: show states without the graph
+        pass                                 # old or odd snapshot: show states without the graph
 
     jobs, counts = [], {}
     for row in store.get_job_overview(run["run_id"]):
@@ -65,7 +67,8 @@ def run_detail(store, run, now: datetime) -> dict:
     return {**run_summary(run, now),
             "max_concurrency": run["max_concurrency"],
             "job_counts": counts,
-            "jobs": jobs}
+            "jobs": jobs,
+            "inputs": inputs}
 
 
 def attempt_view(a) -> dict:
@@ -83,9 +86,10 @@ def workflow_summary(store, row, counts=None) -> dict:
     counts = store.workflow_run_counts() if counts is None else counts
     c = counts.get(row["name"], {"total": 0, "active": 0, "crashed": 0})
     try:
-        job_count = len(parse_workflow(row["yaml"]).jobs)
+        parsed = parse_workflow(row["yaml"])
+        job_count, inputs = len(parsed.jobs), input_infos(parsed)
     except WorkflowError:
-        job_count = None
+        job_count, inputs = None, []
     last = store.latest_run_for(row["name"])
     return {
         "workflow_id": row["workflow_id"], "name": row["name"], "job_count": job_count,
@@ -94,8 +98,18 @@ def workflow_summary(store, row, counts=None) -> dict:
         "last_run_status": last["status"] if last else None,
         "has_running_run": store.has_running_run(row["name"]),
         "active_runs": c["active"], "crashed_runs": c["crashed"], "total_runs": c["total"],
+        "inputs": inputs,
     }
 
 
 def workflow_detail(store, row, counts=None) -> dict:
     return {**workflow_summary(store, row, counts), "yaml": row["yaml"]}
+
+def input_infos(wf) -> list[dict]:
+    out = []
+    for pid, s in wf.inputs.items():
+        target = s.filename if s.type == "file" else (f"{pid}.txt" if s.type == "text" else None)
+        out.append({"id": pid, "type": s.type, "filename": target, "required": s.required,
+                    "description": s.description, "accept": s.accept,
+                    "max_files": s.max_files, "default": s.default})
+    return out

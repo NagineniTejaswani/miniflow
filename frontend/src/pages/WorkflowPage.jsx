@@ -7,7 +7,9 @@ import Loading from "../components/Loading.jsx";
 import Pagination from "../components/Pagination.jsx";
 import RunsTable from "../components/RunsTable.jsx";
 import { useApi } from "../hooks/useApi.js";
-import RunDialog from "../components/RunDialog.jsx";
+import RerunAction from "../components/RerunAction.jsx";
+import { inputLabel } from "../utils/inputs.js";
+import WorkflowRunDialog from "../components/WorkflowRunDialog.jsx";
 
 const PAGE_SIZE = 20;
 
@@ -84,11 +86,10 @@ export default function WorkflowPage() {
                     </button>
                 </div>
                 {showRun && (
-                    <RunDialog
-                        title={`Run ${w.name}`}
+                    <WorkflowRunDialog
+                        workflow={w}
                         onClose={() => setShowRun(false)}
-                        onSubmit={async (body) => {
-                            const r = await api.startRun(workflowId, body);
+                        onStarted={(r) => {
                             setNotice(started(r));
                             setOffset(0);
                             refreshAll();
@@ -103,6 +104,9 @@ export default function WorkflowPage() {
                 {" "}· {w.total_runs} runs total
                 {limits.data && <> · {limits.data.active_runs} of {limits.data.max_active_runs} run slots in use (shared by all workflows)</>}
             </p>
+            {w.inputs?.length > 0 && (
+                <p className="muted">Needs: {w.inputs.map(inputLabel).join("; ")}</p>
+            )}
 
             {notice && (
                 <div className="notice">
@@ -132,11 +136,15 @@ export default function WorkflowPage() {
                                         Cancel
                                     </button>
                                 )}
-                                {r.status !== "RUNNING" && (
-                                    <button disabled={busy} onClick={() => act(() => api.rerunRun(r.run_id), started)}>
-                                        Re-run
-                                    </button>
-                                )}
+                                <RerunAction
+                                    run={r}
+                                    disabled={busy}
+                                    onStarted={(s) => {
+                                        setNotice(started(s));
+                                        setOffset(0);
+                                        refreshAll();
+                                    }}
+                                />
                             </>
                         )}
                     />
@@ -144,6 +152,7 @@ export default function WorkflowPage() {
                 </>
             )}
             <p><Link to={`/runs?workflow=${encodeURIComponent(w.name)}`}>View in the global Runs list</Link></p>
+
         </div>
     );
 }

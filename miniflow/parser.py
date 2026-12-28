@@ -47,9 +47,8 @@ def parse_workflow(text: str) -> Workflow:
         workflow = Workflow.model_validate(data)
     except ValidationError as e:
         problems = "; ".join(
-            f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}"
-            for err in e.errors()
-        )
+            f"{'.'.join(str(p) for p in err['loc']) or 'workflow'}: {err['msg']}"
+            for err in e.errors())
         raise WorkflowError(f"Schema error: {problems}")
 
     _check_dependencies(workflow)
