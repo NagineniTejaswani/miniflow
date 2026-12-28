@@ -8,9 +8,21 @@ import { run, workflow } from "../test/fixtures.js";
 vi.mock("../api/client.js", () => ({
     api: {
         getWorkflow: vi.fn(), listRuns: vi.fn(), limits: vi.fn(), startRun: vi.fn(),
-        cancelRun: vi.fn(), rerunRun: vi.fn(), deleteWorkflow: vi.fn()
+        cancelRun: vi.fn(), rerunRun: vi.fn(), deleteWorkflow: vi.fn(), runInputs: vi.fn()
     },
 }));
+
+const spec = (o = {}) => ({
+    id: "f",
+    type: "file",
+    filename: "f.txt",
+    required: true,
+    description: "",
+    accept: [],
+    max_files: 10,
+    default: null,
+    ...o,
+});
 
 const page = (items) => ({ items, total: items.length, limit: 20, offset: 0 });
 
@@ -21,6 +33,13 @@ beforeEach(() => {
         run({ run_id: "live", status: "RUNNING", can_cancel: true }),
         run({ run_id: "old", status: "FAILED" }),
     ]));
+    api.runInputs.mockResolvedValue({
+        values: {},
+        extras: [],
+        declared: [],
+        workflow_name: "pipe",
+        max_concurrency: 4,
+    });
 });
 
 function show() {
@@ -56,7 +75,7 @@ test("Run opens the dialog, starts the run, stays on the page and reloads", asyn
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Run" }));
     await userEvent.click(screen.getByRole("button", { name: "Start run" }));
-    expect(api.startRun).toHaveBeenCalledWith("w1", { max_concurrency: 4, inputs: [] });
+    expect(api.startRun).toHaveBeenCalledWith("w1", { max_concurrency: 4, inputs: [], values: {} });
     expect(await screen.findByText(/started run new1/i)).toBeInTheDocument();
     expect(api.getWorkflow).toHaveBeenCalledTimes(2);
 });
@@ -77,7 +96,13 @@ test("Cancel and Re-run call the API for that run", async () => {
     await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(api.cancelRun).toHaveBeenCalledWith("live");
     await userEvent.click(screen.getByRole("button", { name: "Re-run" }));
-    expect(api.rerunRun).toHaveBeenCalledWith("old");
+    await userEvent.click(await screen.findByRole("button", { name: "Start run" }));
+    expect(api.rerunRun).toHaveBeenCalledWith("old", {
+        max_concurrency: 4,
+        inputs: [],
+        values: {},
+        reuse_from: "old",
+    });
 });
 
 test("unknown workflow shows the API error", async () => {

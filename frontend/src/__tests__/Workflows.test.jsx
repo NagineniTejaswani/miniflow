@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api } from "../api/client.js";
@@ -8,6 +8,18 @@ import { workflow } from "../test/fixtures.js";
 vi.mock("../api/client.js", () => ({
     api: { listWorkflows: vi.fn(), startRun: vi.fn(), deleteWorkflow: vi.fn() },
 }));
+
+const spec = (o = {}) => ({
+    id: "f",
+    type: "file",
+    filename: "f.txt",
+    required: true,
+    description: "",
+    accept: [],
+    max_files: 10,
+    default: null,
+    ...o,
+});
 
 function show() {
     render(
@@ -33,12 +45,14 @@ test("shows the API's message when the run cap is reached", async () => {
 test("Delete asks for confirmation first", async () => {
     api.listWorkflows.mockResolvedValue([workflow()]);
     api.deleteWorkflow.mockResolvedValue(null);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete workflow" });
     expect(api.deleteWorkflow).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(api.deleteWorkflow).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Delete workflow" })).getByRole("button", { name: "Delete" }));
     expect(api.deleteWorkflow).toHaveBeenCalledWith("w1");
 });
 

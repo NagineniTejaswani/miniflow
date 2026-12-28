@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Play, X } from "lucide-react";
 import { checkDeclared, checkFiles, readText } from "../utils/inputs.js";
 
 async function load(fileList) {
@@ -66,34 +67,55 @@ export default function RunDialog({
     }
 
     return (
-        <div className="overlay" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+        <div
+            className="overlay"
+            onClick={(e) => e.target === e.currentTarget && !busy && onClose()}
+            onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}
+        >
             <div className="dialog" role="dialog" aria-modal="true" aria-label={title}>
-                <h2>{title}</h2>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+                    <h2 style={{ margin: 0 }}>{title}</h2>
+                    <button type="button" className="btn-ghost btn-sm" aria-label="Close dialog" disabled={busy} onClick={onClose}>
+                        <X size={16} aria-hidden="true" />
+                    </button>
+                </div>
 
                 {declared.map((spec) => {
                     const old = previous?.values?.[spec.id];
                     return (
                         <fieldset className="input-field" key={spec.id}>
                             <legend>
-                                {spec.id} <span className="muted">{spec.required ? "required" : "optional"}</span>
+                                {spec.id}{" "}
+                                <span className={`badge ${spec.required ? "badge-violet" : ""}`} style={{ marginLeft: 4 }}>
+                                    {spec.required ? "required" : "optional"}
+                                </span>
                             </legend>
-                            {spec.description && <p className="muted">{spec.description}</p>}
+                            {spec.description && <p className="muted text-xs" style={{ margin: "0 0 8px" }}>{spec.description}</p>}
                             {spec.type === "text" ? (
-                                <input type="text" aria-label={`Input ${spec.id}`}
+                                <input
+                                    type="text"
+                                    style={{ width: "100%" }}
+                                    aria-label={`Input ${spec.id}`}
                                     placeholder={spec.default ?? old?.text ?? ""}
                                     value={picked[spec.id]?.text ?? ""}
-                                    onChange={(e) => setValue(spec.id, { files: [], text: e.target.value })} />
+                                    onChange={(e) => setValue(spec.id, { files: [], text: e.target.value })}
+                                />
                             ) : (
-                                <input type="file" aria-label={`Input ${spec.id}`}
-                                    multiple={spec.type === "files"} accept={spec.accept.join(",")}
-                                    onChange={(e) => pickFiles(spec, e)} />
+                                <input
+                                    type="file"
+                                    style={{ width: "100%" }}
+                                    aria-label={`Input ${spec.id}`}
+                                    multiple={spec.type === "files"}
+                                    accept={spec.accept.join(",")}
+                                    onChange={(e) => pickFiles(spec, e)}
+                                />
                             )}
-                            <p className="muted">
+                            <p className="muted text-xs" style={{ margin: "6px 0 0" }}>
                                 {spec.type === "file" && `Saved as ${spec.filename}. `}
                                 {spec.accept.length > 0 && `Accepted: ${spec.accept.join(", ")}. `}
                             </p>
                             {touched(spec) && problems[spec.id] && (
-                                <p className="error" role="alert">{problems[spec.id]}</p>
+                                <p className="error" role="alert" style={{ marginTop: 8, marginBottom: 0 }}>{problems[spec.id]}</p>
                             )}
                         </fieldset>
                     );
@@ -101,42 +123,50 @@ export default function RunDialog({
 
                 <details open={declared.length === 0}>
                     <summary>Additional files (advanced)</summary>
-                    <label className="field">
+                    <label className="field" style={{ marginTop: 10, marginBottom: 4 }}>
                         Additional files (optional, text only)
                         <input type="file" multiple onChange={pickExtras} />
                     </label>
                     {previous?.extras?.length > 0 && extras.length === 0 && (
-                        <p className="muted">Keeping from the previous run: {previous.extras.map((f) => f.name).join(", ")}.</p>
+                        <p className="muted text-xs" style={{ margin: "6px 0 0" }}>
+                            Keeping from the previous run: {previous.extras.map((f) => f.name).join(", ")}.
+                        </p>
                     )}
-                    {extrasProblem && <p className="error" role="alert">{extrasProblem}</p>}
+                    {extrasProblem && <p className="error" role="alert" style={{ marginTop: 8, marginBottom: 0 }}>{extrasProblem}</p>}
                 </details>
 
                 <label className="field">
                     Max concurrency (1 to 8)
-                    <input type="number" min="1" max="8" value={concurrency}
-                        onChange={(e) => setConcurrency(e.target.value)} />
+                    <input
+                        type="number"
+                        min="1"
+                        max="8"
+                        value={concurrency}
+                        onChange={(e) => setConcurrency(e.target.value)}
+                    />
                 </label>
 
                 {stillNeeded.length > 0 && (
-                    <p className="muted">
+                    <p className="muted text-xs" style={{ marginBottom: 12 }}>
                         Still needed: {stillNeeded.map((s) => `${s.id} (${problems[s.id].toLowerCase()})`).join(", ")}
                     </p>
                 )}
                 {error && (
                     <div className="error" role="alert">
                         {error.errors?.length > 0 ? (
-                            <ul>{error.errors.map((m) => <li key={m}>{m}</li>)}</ul>
+                            <ul style={{ margin: 0, paddingLeft: 18 }}>{error.errors.map((m) => <li key={m}>{m}</li>)}</ul>
                         ) : (
                             <span>{error.message}</span>
                         )}
                     </div>
                 )}
 
-                <div className="actions">
-                    <button className="btn" disabled={busy || !concurrencyOk || blocked} onClick={submit}>
+                <div className="actions" style={{ justifyContent: "flex-end", marginTop: 16 }}>
+                    <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Close</button>
+                    <button type="button" className="btn" disabled={busy || !concurrencyOk || blocked} onClick={submit}>
+                        <Play size={14} aria-hidden="true" />
                         Start run
                     </button>
-                    <button disabled={busy} onClick={onClose}>Close</button>
                 </div>
             </div>
         </div>

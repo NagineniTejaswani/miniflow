@@ -24,6 +24,7 @@ export const workflow = (overrides = {}) => ({
     active_runs: 0,
     crashed_runs: 0,
     total_runs: 0,
+    inputs: [],
     ...overrides,
 });
 
