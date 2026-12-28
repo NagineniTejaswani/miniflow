@@ -31,14 +31,8 @@ export default function WorkflowEditor() {
     const [selectedTemplate, setSelectedTemplate] = useState("");
     const [pendingAction, setPendingAction] = useState(null); // { type: "template", id } | { type: "close" }
 
-    useEffect(() => {
-        if (yaml !== null) return;
-        if (isNew) setYaml("");
-        else if (loaded.data) setYaml(loaded.data.yaml);
-    }, [yaml, isNew, loaded.data]);
-
-    const text = yaml ?? "";
     const baseline = isNew ? "" : loaded.data?.yaml ?? "";
+    const text = yaml ?? baseline;
     const dirty = yaml !== null && text !== baseline;
     const locked = !isNew && Boolean(loaded.data?.has_running_run);
     const check = useValidation(text);

@@ -59,8 +59,8 @@ test("shows this workflow's counts, slots and only its runs", async () => {
     show();
     expect(await screen.findByText("2 running now")).toBeInTheDocument();
     expect(screen.getByText(/2 of 3 run slots in use/)).toBeInTheDocument();
-    expect(api.listRuns).toHaveBeenCalledWith(expect.objectContaining({ workflow: "pipe" }));
     expect(await screen.findByRole("link", { name: "live" })).toBeInTheDocument();
+    expect(api.listRuns).toHaveBeenCalledWith(expect.objectContaining({ workflow: "pipe" }));
 });
 
 test("Cancel appears only for runs the API says can be cancelled", async () => {
