@@ -1,0 +1,22 @@
+name: inputs-demo
+inputs:
+  notes:
+    type: file
+    filename: notes.txt
+    accept: [".txt"]
+    description: Any text file. Its line count is reported.
+  extra_data:
+    type: files
+    required: false
+    accept: [".csv", ".json"]
+    max_files: 3
+    description: Optional extra data files
+  greeting:
+    type: text
+    required: false
+    default: Hello
+    description: A short message
+jobs:
+  inspect:
+    image: alpine:3.20
+    command: ["sh", "-c", "echo greeting: $(cat /workspace/greeting.txt); wc -l /workspace/notes.txt; ls /workspace"]

@@ -1,38 +1,66 @@
 import { useState } from "react";
-import { checkFiles, readText } from "../utils/inputs.js";
+import { checkDeclared, checkFiles, readText } from "../utils/inputs.js";
 
-export default function RunDialog({ title, onSubmit, onClose }) {
-    const [concurrency, setConcurrency] = useState(4);
-    const [files, setFiles] = useState([]);
-    const [problem, setProblem] = useState(null);
+async function load(fileList) {
+    const out = [];
+    for (const file of Array.from(fileList)) out.push({ name: file.name, content: await readText(file) });
+    return out;
+}
+
+export default function RunDialog({
+    title, onSubmit, onClose,
+    declared = [], previous = null, reuseFrom = null, defaultConcurrency = 4,
+}) {
+    const [concurrency, setConcurrency] = useState(defaultConcurrency);
+    const [picked, setPicked] = useState({});      // input id -> { files, text }
+    const [extras, setExtras] = useState([]);
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
 
     const n = Number(concurrency);
     const concurrencyOk = Number.isInteger(n) && n >= 1 && n <= 8;
+    const problems = checkDeclared(declared, picked, previous);
+    const extrasProblem = checkFiles(extras);
+    const touched = (spec) => Boolean(picked[spec.id]?.files.length || picked[spec.id]?.text);
+    const stillNeeded = declared.filter((s) => problems[s.id] && !touched(s));
+    const blocked = Object.keys(problems).length > 0 || Boolean(extrasProblem);
 
-    async function pick(event) {
+    const setValue = (id, value) => setPicked((old) => ({ ...old, [id]: value }));
+
+    async function pickFiles(spec, event) {
         try {
-            const loaded = [];
-            for (const file of Array.from(event.target.files)) {
-                loaded.push({ name: file.name, content: await readText(file) });
-            }
-            setFiles(loaded);
-            setProblem(checkFiles(loaded));
+            setValue(spec.id, { files: await load(event.target.files), text: "" });
         } catch {
-            setFiles([]);
-            setProblem("Could not read one of the files.");
+            setValue(spec.id, { files: [], text: "" });
+            setError(new Error("Could not read one of the files."));
+        }
+    }
+
+    async function pickExtras(event) {
+        try {
+            setExtras(await load(event.target.files));
+        } catch {
+            setExtras([]);
+            setError(new Error("Could not read one of the files."));
         }
     }
 
     async function submit() {
         setBusy(true);
         setError(null);
+        const values = {};
+        for (const spec of declared) {
+            const p = picked[spec.id];
+            if (spec.type === "text" && p?.text) values[spec.id] = { files: [], text: p.text };
+            else if (spec.type !== "text" && p?.files.length) values[spec.id] = { files: p.files, text: null };
+        }
+        const body = { max_concurrency: n, inputs: extras, values };
+        if (reuseFrom) body.reuse_from = reuseFrom;
         try {
-            await onSubmit({ max_concurrency: n, inputs: files });
+            await onSubmit(body);
             onClose();
         } catch (e) {
-            setError(e); // e.g. "3 runs are already active". The dialog stays open
+            setError(e); // the dialog stays open, so the user can fix and retry
             setBusy(false);
         }
     }
@@ -42,23 +70,70 @@ export default function RunDialog({ title, onSubmit, onClose }) {
             <div className="dialog" role="dialog" aria-modal="true" aria-label={title}>
                 <h2>{title}</h2>
 
+                {declared.map((spec) => {
+                    const old = previous?.values?.[spec.id];
+                    return (
+                        <fieldset className="input-field" key={spec.id}>
+                            <legend>
+                                {spec.id} <span className="muted">{spec.required ? "required" : "optional"}</span>
+                            </legend>
+                            {spec.description && <p className="muted">{spec.description}</p>}
+                            {spec.type === "text" ? (
+                                <input type="text" aria-label={`Input ${spec.id}`}
+                                    placeholder={spec.default ?? old?.text ?? ""}
+                                    value={picked[spec.id]?.text ?? ""}
+                                    onChange={(e) => setValue(spec.id, { files: [], text: e.target.value })} />
+                            ) : (
+                                <input type="file" aria-label={`Input ${spec.id}`}
+                                    multiple={spec.type === "files"} accept={spec.accept.join(",")}
+                                    onChange={(e) => pickFiles(spec, e)} />
+                            )}
+                            <p className="muted">
+                                {spec.type === "file" && `Saved as ${spec.filename}. `}
+                                {spec.accept.length > 0 && `Accepted: ${spec.accept.join(", ")}. `}
+                            </p>
+                            {touched(spec) && problems[spec.id] && (
+                                <p className="error" role="alert">{problems[spec.id]}</p>
+                            )}
+                        </fieldset>
+                    );
+                })}
+
+                <details open={declared.length === 0}>
+                    <summary>Additional files (advanced)</summary>
+                    <label className="field">
+                        Additional files (optional, text only)
+                        <input type="file" multiple onChange={pickExtras} />
+                    </label>
+                    {previous?.extras?.length > 0 && extras.length === 0 && (
+                        <p className="muted">Keeping from the previous run: {previous.extras.map((f) => f.name).join(", ")}.</p>
+                    )}
+                    {extrasProblem && <p className="error" role="alert">{extrasProblem}</p>}
+                </details>
+
                 <label className="field">
                     Max concurrency (1 to 8)
                     <input type="number" min="1" max="8" value={concurrency}
                         onChange={(e) => setConcurrency(e.target.value)} />
                 </label>
 
-                <label className="field">
-                    Input files (optional, text only)
-                    <input type="file" multiple onChange={pick} />
-                </label>
-                <p className="muted">Files are copied into this run's workspace under the same name.</p>
-                {files.length > 0 && !problem && <p className="muted">{files.map((f) => f.name).join(", ")}</p>}
-                {problem && <p className="error" role="alert">{problem}</p>}
-                {error && <p className="error" role="alert">{error.message}</p>}
+                {stillNeeded.length > 0 && (
+                    <p className="muted">
+                        Still needed: {stillNeeded.map((s) => `${s.id} (${problems[s.id].toLowerCase()})`).join(", ")}
+                    </p>
+                )}
+                {error && (
+                    <div className="error" role="alert">
+                        {error.errors?.length > 0 ? (
+                            <ul>{error.errors.map((m) => <li key={m}>{m}</li>)}</ul>
+                        ) : (
+                            <span>{error.message}</span>
+                        )}
+                    </div>
+                )}
 
                 <div className="actions">
-                    <button className="btn" disabled={busy || !concurrencyOk || Boolean(problem)} onClick={submit}>
+                    <button className="btn" disabled={busy || !concurrencyOk || blocked} onClick={submit}>
                         Start run
                     </button>
                     <button disabled={busy} onClick={onClose}>Close</button>

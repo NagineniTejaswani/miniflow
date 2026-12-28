@@ -74,3 +74,19 @@ test("shows how many runs of each workflow are active", async () => {
     expect(await screen.findByText("2 running")).toBeInTheDocument();
     expect(screen.getByText("1 not responding")).toBeInTheDocument();
 });
+
+test("Run… shows every declared input, required first blocking Start", async () => {
+    const inputs = [
+        spec({ id: "notes", filename: "notes.txt", accept: [".txt"] }),
+        spec({ id: "extra_data", type: "files", filename: null, required: false, accept: [".csv", ".json"] }),
+        spec({ id: "greeting", type: "text", filename: null, required: false, default: "Hello", accept: [] }),
+    ];
+    api.listWorkflows.mockResolvedValue([workflow({ inputs })]);
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Run…" }));
+    expect(screen.getByLabelText("Input notes")).toBeInTheDocument();
+    expect(screen.getByLabelText("Input extra_data")).toBeInTheDocument();
+    expect(screen.getByLabelText("Input greeting")).toBeInTheDocument();
+    expect(screen.getByText(/still needed: notes/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start run" })).toBeDisabled();
+});

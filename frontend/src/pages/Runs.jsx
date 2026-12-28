@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client.js";
 import EmptyState from "../components/EmptyState.jsx";
 import ErrorBox from "../components/ErrorBox.jsx";
 import Loading from "../components/Loading.jsx";
 import Pagination from "../components/Pagination.jsx";
+import RerunAction from "../components/RerunAction.jsx";
 import RunsTable from "../components/RunsTable.jsx";
 import { useApi } from "../hooks/useApi.js";
 
@@ -12,6 +13,7 @@ const STATUSES = ["RUNNING", "SUCCESS", "FAILED", "CANCELLED"];
 const PAGE_SIZE = 20;
 
 export default function Runs() {
+    const navigate = useNavigate();
     const [params, setParams] = useSearchParams(); // filters live in the URL
     const status = params.get("status") ?? "";
     const workflow = params.get("workflow") ?? "";
@@ -61,7 +63,12 @@ export default function Runs() {
             {data && data.items.length === 0 && <EmptyState title="No runs match" />}
             {data && data.items.length > 0 && (
                 <>
-                    <RunsTable runs={data.items} />
+                    <RunsTable
+                        runs={data.items}
+                        actions={(r) => (
+                            <RerunAction run={r} onStarted={(s) => navigate(`/runs/${s.run_id}`)} />
+                        )}
+                    />
                     <Pagination total={data.total} limit={data.limit} offset={data.offset} onChange={setOffset} />
                 </>
             )}

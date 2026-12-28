@@ -5,6 +5,7 @@ import ErrorBox from "../components/ErrorBox.jsx";
 import JobGraph from "../components/JobGraph.jsx";
 import JobPanel from "../components/JobPanel.jsx";
 import Loading from "../components/Loading.jsx";
+import RerunAction from "../components/RerunAction.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 import Timeline from "../components/Timeline.jsx";
 import { useApi } from "../hooks/useApi.js";
@@ -48,19 +49,6 @@ function RunDetailsInner({ runId }) {
         }
     }
 
-    async function rerun() {
-        setBusy(true);
-        setNotice(null);
-        setActionError(null);
-        try {
-            const started = await api.rerunRun(runId);
-            navigate(`/runs/${started.run_id}`); // a NEW run: never reuses the old one
-        } catch (e) {
-            setActionError(e);
-            setBusy(false);
-        }
-    }
-
     if (loading && !run) return <Loading />;
     if (!run) {
         return (
@@ -92,9 +80,11 @@ function RunDetailsInner({ runId }) {
                             Recover
                         </button>
                     )}
-                    {run.status !== "RUNNING" && (
-                        <button disabled={busy} onClick={rerun}>Re-run</button>
-                    )}
+                    <RerunAction
+                        run={run}
+                        disabled={busy}
+                        onStarted={(started) => navigate(`/runs/${started.run_id}`)}
+                    />
                 </div>
             </div>
 

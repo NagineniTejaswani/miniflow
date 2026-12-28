@@ -8,7 +8,7 @@ from ..storage import run_looks_crashed
 from . import views
 from .deps import open_store
 from .schemas import (AttemptView, Dashboard, JobNode, RunDetail, RunList,
-                      RunStatus, ValidateRequest, ValidateResult)
+                      RunStatus, ValidateRequest, ValidateResult,RunInputs)
 import sqlite3
 import time
 from pathlib import Path
@@ -17,10 +17,10 @@ from fastapi import Response
 
 from .schemas import (ActionResult, StartedRun, StartRunRequest, WorkflowDetail,
                       WorkflowSave, WorkflowSummary, Limits)
-from .starter import begin_run, parse_or_422
+from .starter import begin_run, parse_or_422, to_provided
+from ..inputs import describe_previous
 
 router = APIRouter(prefix="/api")
-
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -40,8 +40,7 @@ def validate_workflow(body: ValidateRequest):
         return ValidateResult(valid=False, errors=[str(e)])
     jobs = [JobNode(id=n, image=j.image, needs=j.needs, max_attempts=j.retry.max_attempts)
             for n, j in wf.jobs.items()]
-    return ValidateResult(valid=True, name=wf.name, jobs=jobs)
-
+    return ValidateResult(valid=True, name=wf.name, jobs=jobs, inputs=views.input_infos(wf))
 
 @router.get("/runs", response_model=RunList)
 def list_runs(
@@ -168,36 +167,6 @@ def delete_workflow(workflow_id: str, request: Request):
         store.delete_workflow(workflow_id)       # run history is kept
     return Response(status_code=204)
 
-
-# ---------- starting runs ----------
-
-@router.post("/workflows/{workflow_id}/runs", response_model=StartedRun, status_code=202)
-def start_run(workflow_id: str, request: Request, body: Optional[StartRunRequest] = None):
-    body = body or StartRunRequest()
-    with open_store(request) as store:
-        row = _workflow_or_404(store, workflow_id)
-        inputs = {f.name: f.content.encode("utf-8") for f in body.inputs}
-        run_id = begin_run(request, store, row["yaml"], body.max_concurrency, inputs)
-    return {"run_id": run_id, "status": "RUNNING"}
-
-
-@router.post("/runs/{run_id}/rerun", response_model=StartedRun, status_code=202)
-def rerun(run_id: str, request: Request):
-    """A NEW run from the old run's YAML snapshot and saved inputs."""
-    with open_store(request) as store:
-        run = store.get_run(run_id)
-        if run is None:
-            raise HTTPException(404, f"Unknown run: {run_id}")
-        if run["status"] == "RUNNING":
-            raise HTTPException(409, "This run is still active. Cancel it or wait for it.")
-        old_inputs = Path(request.app.state.runs_dir).resolve() / run_id / "inputs"
-        inputs = ({p.name: p.read_bytes() for p in old_inputs.iterdir() if p.is_file()}
-                  if old_inputs.is_dir() else {})
-        new_id = begin_run(request, store, run["workflow_yaml"],
-                           run["max_concurrency"], inputs)
-    return {"run_id": new_id, "status": "RUNNING"}
-
-
 # ---------- cancel and recover ----------
 
 @router.post("/runs/{run_id}/cancel", response_model=ActionResult)
@@ -258,3 +227,49 @@ def limits(request: Request):
 def workflow_names(request: Request):
     with open_store(request) as store:
         return store.distinct_workflow_names()
+
+@router.post("/workflows/{workflow_id}/runs", response_model=StartedRun, status_code=202)
+def start_run(workflow_id: str, request: Request, body: Optional[StartRunRequest] = None):
+    body = body or StartRunRequest()
+    with open_store(request) as store:
+        row = _workflow_or_404(store, workflow_id)
+        values, extras = to_provided(body)
+        run_id = begin_run(request, store, row["yaml"], body.max_concurrency,
+                           values, extras, body.reuse_from)
+    return {"run_id": run_id, "status": "RUNNING"}
+
+
+@router.post("/runs/{run_id}/rerun", response_model=StartedRun, status_code=202)
+def rerun(run_id: str, request: Request, body: Optional[StartRunRequest] = None):
+    """A NEW run from the old run's YAML snapshot. Previous input files are reused
+    unless the body replaces them, and everything passes through the same gate."""
+    with open_store(request) as store:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"Unknown run: {run_id}")
+        if run["status"] == "RUNNING":
+            raise HTTPException(409, "This run is still active. Cancel it or wait for it.")
+        values, extras = to_provided(body) if body else ({}, [])
+        sent = body is not None and "max_concurrency" in body.model_fields_set
+        concurrency = body.max_concurrency if sent else run["max_concurrency"]
+        new_id = begin_run(request, store, run["workflow_yaml"], concurrency,
+                           values, extras, reuse_from=run_id)
+    return {"run_id": new_id, "status": "RUNNING"}
+
+
+@router.get("/runs/{run_id}/inputs", response_model=RunInputs)
+def run_inputs(run_id: str, request: Request):
+    """Everything the Re-run dialog needs: declared inputs (from the run's own
+    snapshot) and what the run was given before (names and sizes only)."""
+    with open_store(request) as store:
+        run = store.get_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"Unknown run: {run_id}")
+        try:
+            declared = views.input_infos(parse_workflow(run["workflow_yaml"]))
+        except WorkflowError:
+            declared = []
+        name, concurrency = run["workflow_name"], run["max_concurrency"]
+    previous = describe_previous(Path(request.app.state.runs_dir).resolve() / run_id)
+    return {**previous, "declared": declared, "workflow_name": name,
+            "max_concurrency": concurrency}
