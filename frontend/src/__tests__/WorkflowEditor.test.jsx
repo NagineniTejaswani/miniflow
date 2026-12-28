@@ -1,9 +1,20 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { api } from "../api/client.js";
 import WorkflowEditor from "../pages/WorkflowEditor.jsx";
 import { workflow } from "../test/fixtures.js";
+
+vi.mock("../components/YamlEditor.jsx", () => ({
+    default: ({ value, onChange, disabled }) => (
+        <textarea
+            aria-label="Workflow YAML"
+            value={value}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.value)}
+        />
+    ),
+}));
 
 vi.mock("../api/client.js", () => ({
     api: {
@@ -48,7 +59,7 @@ test("new workflow: Save needs valid YAML, then creates and opens the workflow p
     show();
     expect(save()).toBeDisabled();
     type(GOOD);
-    expect(await screen.findByText(/✓ Valid: pipe, 2 jobs/)).toBeInTheDocument();
+    expect(await screen.findByText(/Valid: pipe, 2 jobs/)).toBeInTheDocument();
     await userEvent.click(save());
     expect(api.createWorkflow).toHaveBeenCalledWith(GOOD);
     expect(await screen.findByText("WORKFLOW PAGE")).toBeInTheDocument();
@@ -93,11 +104,11 @@ test("a template fills the editor", async () => {
 });
 
 test("replacing typed text with a template asks first", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     show();
     type("my own work");
     await userEvent.selectOptions(screen.getByLabelText(/start from template/i), "hello");
-    expect(confirm).toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: /replace yaml/i });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(editor().value).toBe("my own work");
 });
 
@@ -105,7 +116,7 @@ test("a name clash or other save error is shown and nothing navigates", async ()
     api.createWorkflow.mockRejectedValue(new Error("A workflow named 'pipe' already exists"));
     show();
     type(GOOD);
-    await screen.findByText(/✓ Valid/);
+    await screen.findByText(/Valid: pipe/);
     await userEvent.click(save());
     expect(await screen.findByText(/already exists/)).toBeInTheDocument();
     expect(screen.queryByText("WORKFLOW PAGE")).not.toBeInTheDocument();
@@ -116,10 +127,10 @@ test("edit mode loads the YAML, and Save needs a change", async () => {
     api.updateWorkflow.mockResolvedValue({ ...workflow() });
     show("/workflows/w1/edit");
     await waitFor(() => expect(editor().value).toBe(GOOD));
-    await screen.findByText(/✓ Valid/);
+    await screen.findByText(/Valid: pipe/);
     expect(save()).toBeDisabled(); // nothing changed yet
     type(GOOD + "# edited\n");
-    await screen.findByText(/✓ Valid/);
+    await screen.findByText(/Valid: pipe/);
     await userEvent.click(save());
     expect(api.updateWorkflow).toHaveBeenCalledWith("w1", GOOD + "# edited\n");
 });
@@ -156,13 +167,13 @@ test("closing the tab with unsaved changes is blocked, otherwise allowed", async
 });
 
 test("Close asks before discarding changes", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     show();
     type(GOOD);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(confirm).toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: /discard unsaved changes/i });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("WORKFLOW LIST")).not.toBeInTheDocument();
-    confirm.mockReturnValue(true);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: /discard unsaved changes/i })).getByRole("button", { name: "Discard" }));
     expect(await screen.findByText("WORKFLOW LIST")).toBeInTheDocument();
 });

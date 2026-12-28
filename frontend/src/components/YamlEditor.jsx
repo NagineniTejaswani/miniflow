@@ -6,7 +6,8 @@ export default function YamlEditor({ value, onChange, disabled = false }) {
         <div className="yaml-box">
             <CodeMirror
                 value={value}
-                height="420px"
+                height="440px"
+                theme="dark"
                 style={{ flex: 1, minWidth: 0 }}
                 extensions={[yaml()]}
                 editable={!disabled}

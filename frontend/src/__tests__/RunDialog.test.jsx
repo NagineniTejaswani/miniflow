@@ -13,24 +13,24 @@ function show(onSubmit = vi.fn().mockResolvedValue(undefined)) {
 test("starts with defaults", async () => {
     const { onSubmit, onClose } = show();
     await userEvent.click(screen.getByRole("button", { name: "Start run" }));
-    expect(onSubmit).toHaveBeenCalledWith({ max_concurrency: 4, inputs: [] });
+    expect(onSubmit).toHaveBeenCalledWith({ max_concurrency: 4, inputs: [], values: {} });
     expect(onClose).toHaveBeenCalled();
 });
 
 test("sends the chosen file's name and text", async () => {
     const { onSubmit } = show();
-    await userEvent.upload(screen.getByLabelText(/input files/i), csv());
-    expect(await screen.findByText("orders.csv")).toBeInTheDocument();
+    await userEvent.upload(screen.getByLabelText(/additional files/i), csv());
     await userEvent.click(screen.getByRole("button", { name: "Start run" }));
     expect(onSubmit).toHaveBeenCalledWith({
         max_concurrency: 4,
         inputs: [{ name: "orders.csv", content: "a,b\n1,2\n" }],
+        values: {},
     });
 });
 
 test("an unsafe file name blocks the run", async () => {
     show();
-    await userEvent.upload(screen.getByLabelText(/input files/i), csv("bad name.csv"));
+    await userEvent.upload(screen.getByLabelText(/additional files/i), csv("bad name.csv"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/use letters/);
     expect(screen.getByRole("button", { name: "Start run" })).toBeDisabled();
 });

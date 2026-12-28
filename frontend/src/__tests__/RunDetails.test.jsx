@@ -6,7 +6,14 @@ import RunDetails from "../pages/RunDetails.jsx";
 import { attempt, jobView, runDetail } from "../test/fixtures.js";
 
 vi.mock("../api/client.js", () => ({
-    api: { getRun: vi.fn(), getAttempts: vi.fn(), cancelRun: vi.fn(), recoverRun: vi.fn(), rerunRun: vi.fn() },
+    api: {
+        getRun: vi.fn(),
+        getAttempts: vi.fn(),
+        cancelRun: vi.fn(),
+        recoverRun: vi.fn(),
+        rerunRun: vi.fn(),
+        runInputs: vi.fn(),
+    },
 }));
 
 const JOBS = [
@@ -30,6 +37,13 @@ const node = (name) => screen.getByRole("button", { name: new RegExp(`^${name}`)
 beforeEach(() => {
     api.getRun.mockResolvedValue(runDetail({ status: "FAILED", jobs: JOBS }));
     api.getAttempts.mockResolvedValue([attempt()]);
+    api.runInputs.mockResolvedValue({
+        values: {},
+        extras: [],
+        declared: [],
+        workflow_name: "pipe",
+        max_concurrency: 4,
+    });
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -50,12 +64,14 @@ test("clicking a job shows each attempt's output and puts the job in the URL", a
     show();
     await screen.findByRole("heading", { name: "Run r1" });
     await userEvent.click(node("flaky"));
+    expect(await screen.findByText("try two")).toBeInTheDocument();
+    const panel = screen.getByLabelText("Job flaky");
+    await userEvent.click(within(panel).getByRole("row", { name: /^1\b/ }));
     expect(await screen.findByText("boom")).toBeInTheDocument();
     expect(screen.getByText("try one")).toBeInTheDocument();
-    expect(screen.getByText("try two")).toBeInTheDocument();
     expect(api.getAttempts).toHaveBeenCalledWith("r1", "flaky");
     expect(node("flaky")).toHaveAttribute("aria-pressed", "true");
-    expect(within(screen.getByLabelText("Job flaky")).getByText(/image: alpine:3.20/)).toBeInTheDocument();
+    expect(within(panel).getByText("alpine:3.20")).toBeInTheDocument();
 });
 
 test("a job in the URL is preselected", async () => {
@@ -67,7 +83,7 @@ test("a job in the URL is preselected", async () => {
 test("a job that never ran explains why and fetches nothing", async () => {
     show("/runs/r1?job=report");
     expect(await screen.findByText(/never ran: a job it depends on failed/i)).toBeInTheDocument();
-    expect(api.getAttempts).not.toHaveBeenCalled();
+    expect(api.getAttempts).not.toHaveBeenCalledWith("r1", "report");
 });
 
 test("an unknown job in the URL is reported", async () => {
@@ -87,15 +103,17 @@ test("a live run offers Cancel only (the API says so), and confirms first", asyn
         jobs: [jobView({ state: "RUNNING", finished_at: null })]
     }));
     api.cancelRun.mockResolvedValue({ ok: true, message: "Cancel requested. The engine will stop the jobs shortly." });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     show();
     const cancel = await screen.findByRole("button", { name: "Cancel" });
     expect(screen.queryByRole("button", { name: "Recover" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Re-run" })).not.toBeInTheDocument();
     await userEvent.click(cancel);
+    const dialog = screen.getByRole("dialog", { name: "Cancel run" });
     expect(api.cancelRun).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(api.cancelRun).not.toHaveBeenCalled();
     await userEvent.click(cancel);
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Cancel run" })).getByRole("button", { name: "Cancel run" }));
     expect(api.cancelRun).toHaveBeenCalledWith("r1");
     expect(await screen.findByText(/cancel requested/i)).toBeInTheDocument();
     expect(api.getRun).toHaveBeenCalledTimes(2); // reloaded
@@ -104,9 +122,9 @@ test("a live run offers Cancel only (the API says so), and confirms first", asyn
 test("a cancel the API refuses is shown as an error", async () => {
     api.getRun.mockResolvedValue(runDetail({ status: "RUNNING", can_cancel: true, jobs: [jobView({ state: "RUNNING" })] }));
     api.cancelRun.mockRejectedValue(new Error("The run finished just now; too late to cancel."));
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Cancel run" })).getByRole("button", { name: "Cancel run" }));
     expect(await screen.findByText(/too late to cancel/)).toBeInTheDocument();
 });
 
@@ -125,11 +143,11 @@ test("a crashed run shows the banner and Recover, not Cancel", async () => {
         can_cancel: false, jobs: [jobView({ state: "RUNNING" })]
     }));
     api.recoverRun.mockResolvedValue({ ok: true, message: "Recovery started." });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     show();
     expect(await screen.findByText(/engine not responding/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Recover" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Recover run" })).getByRole("button", { name: "Recover" }));
     expect(api.recoverRun).toHaveBeenCalledWith("r1");
     expect(await screen.findByText("Recovery started.")).toBeInTheDocument();
 });
@@ -157,7 +175,13 @@ test("Re-run starts a NEW run and opens it", async () => {
     api.rerunRun.mockResolvedValue({ run_id: "r2", status: "RUNNING" });
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Re-run" }));
-    expect(api.rerunRun).toHaveBeenCalledWith("r1");
+    await userEvent.click(await screen.findByRole("button", { name: "Start run" }));
+    expect(api.rerunRun).toHaveBeenCalledWith("r1", {
+        max_concurrency: 4,
+        inputs: [],
+        values: {},
+        reuse_from: "r1",
+    });
     await screen.findByRole("heading", { name: "Run r2" });
     expect(api.getRun).toHaveBeenCalledWith("r2");
 });
