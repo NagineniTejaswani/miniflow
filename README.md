@@ -48,6 +48,23 @@ docker compose down
 - `MINIFLOW_CORS_ORIGINS` (optional): comma-separated extra allowed CORS origins.
 - **Security implication:** `compose.yaml` mounts `/var/run/docker.sock` into the backend container so MiniFlow can launch job containers on the host Docker daemon. Because access to the Docker socket grants root-equivalent control over the host's Docker daemon, this setup is intended for **local single-user evaluation and development only**, not untrusted multi-tenant hosting.
 
+## Running the Released `v1.0.0` Container Image (GHCR)
+
+Pre-built backend images are published to GitHub Container Registry on version tags:
+
+```bash
+docker pull ghcr.io/naginenitejaswani/miniflow:1.0.0
+```
+
+> **Note:** This image contains the **MiniFlow backend API and workflow engine only** — by itself it does not include the React UI or job-container execution setup. To run the full application using the released image:
+> 1. Clone this repository (for `compose.yaml` and the frontend).
+> 2. In `compose.yaml`, replace `build:` under `backend` with `image: ghcr.io/naginenitejaswani/miniflow:1.0.0` (keeping the `./runs:/app/runs` and `/var/run/docker.sock:/var/run/docker.sock` volume mounts).
+> 3. Run `docker compose up`.
+
+## Public Interactive Demo (GitHub Pages)
+- Live static UI preview (mock data, no local setup required): `https://naginenitejaswani.github.io/miniflow/`
+- 5-minute demo walkthrough script: [docs/demo-recording-plan.md](docs/demo-recording-plan.md)
+
 ## Example workflow
 MiniFlow executes jobs based on their dependencies, supports parallel execution, and retries failed jobs according to the configured retry policy.
 

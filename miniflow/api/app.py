@@ -19,7 +19,7 @@ def _cors_origins() -> list[str]:
 
 def create_app(runs_dir: str | None = None, launcher: Launcher | None = None,
                max_active_runs: int = 3) -> FastAPI:
-    app = FastAPI(title="MiniFlow API", version="0.2.0")
+    app = FastAPI(title="MiniFlow API", version="1.0.0")
     app.state.runs_dir = runs_dir or os.environ.get("MINIFLOW_RUNS_DIR", "runs")
     app.state.launcher = launcher or SubprocessLauncher(app.state.runs_dir)
     app.state.max_active_runs = max_active_runs
