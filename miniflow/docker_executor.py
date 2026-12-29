@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import os
 import threading
 import docker
 from docker.errors import APIError, ImageNotFound
@@ -118,6 +119,35 @@ class DockerExecutor:
                 return True, False
             time.sleep(self.POLL_SECONDS)
 
+    def _host_workspace_path(self) -> str:
+        """Translate container-internal workspace paths to host paths for sibling containers."""
+        workspace_path = Path(self.workspace).resolve()
+        runs_dir = Path(os.environ.get("MINIFLOW_RUNS_DIR", "runs")).resolve()
+        host_runs_dir = os.environ.get("MINIFLOW_HOST_RUNS_DIR", "").strip()
+
+        if not host_runs_dir and Path("/.dockerenv").exists():
+            hostname = os.environ.get("HOSTNAME", "")
+            if hostname:
+                try:
+                    mounts = self.client.containers.get(hostname).attrs.get("Mounts", [])
+                    target = str(runs_dir)
+                    for m in mounts:
+                        if m.get("Destination") == target and m.get("Source"):
+                            host_runs_dir = m["Source"]
+                            break
+                except Exception:
+                    pass
+
+        if host_runs_dir:
+            try:
+                rel = workspace_path.relative_to(runs_dir).as_posix()
+                base = host_runs_dir.rstrip("/\\")
+                return base if rel == "." else f"{base}/{rel}"
+            except ValueError:
+                pass
+
+        return str(workspace_path)
+
     def run(self, image: str, command: list[str], timeout: int = 60,
             mem_limit: str = "128m", grace: int = 5,labels: dict | None = None) -> ContainerResult:
         if image not in self.approved_images and not image.startswith(APPROVED_PREFIXES):
@@ -130,7 +160,7 @@ class DockerExecutor:
 
         volumes = {}
         if self.workspace:
-            host_dir = str(Path(self.workspace).resolve())
+            host_dir = self._host_workspace_path()
             volumes[host_dir] = {"bind": "/workspace", "mode": "rw"}
 
         container = self.client.containers.create(

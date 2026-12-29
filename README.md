@@ -21,6 +21,33 @@ python -m miniflow logs <run-id> integration
 
 Requires Python 3.12 and a running Docker daemon.
 
+## Docker Compose Quick Start (Full UI + Engine)
+
+Run the full stack (React UI + FastAPI + SQLite + Docker job execution) in one command:
+
+**Prerequisites:**
+- Docker Desktop (Windows/macOS) or Docker Engine with Compose v2 (Linux)
+- Optional: run `python scripts/build_images.py` once if you plan to run the `orders` workflows (`miniflow-validate:1`, etc.)
+
+**Start:**
+```bash
+docker compose up --build
+```
+- UI: `http://localhost:3000`
+- API: `http://localhost:8000/api/health`
+- Data persistence: SQLite (`runs/miniflow.db`), logs, inputs, and workspaces are stored in `./runs` on your machine and survive restarts.
+
+**Stop:**
+```bash
+docker compose down
+```
+
+**Environment & Docker Socket Security Notes:**
+- `MINIFLOW_RUNS_DIR` (default `/app/runs` in Compose): where SQLite and run folders live inside the backend container.
+- `MINIFLOW_HOST_RUNS_DIR` (optional): host path to `./runs` when launching sibling job containers; if omitted, MiniFlow auto-detects the host mount from Docker.
+- `MINIFLOW_CORS_ORIGINS` (optional): comma-separated extra allowed CORS origins.
+- **Security implication:** `compose.yaml` mounts `/var/run/docker.sock` into the backend container so MiniFlow can launch job containers on the host Docker daemon. Because access to the Docker socket grants root-equivalent control over the host's Docker daemon, this setup is intended for **local single-user evaluation and development only**, not untrusted multi-tenant hosting.
+
 ## Example workflow
 MiniFlow executes jobs based on their dependencies, supports parallel execution, and retries failed jobs according to the configured retry policy.
 

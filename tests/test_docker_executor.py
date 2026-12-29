@@ -26,6 +26,26 @@ def test_unapproved_image_rejected():
         DockerExecutor().run("ubuntu:latest", ["echo", "hi"])
 
 
+def test_host_workspace_path_uses_env_mapping(monkeypatch, tmp_path):
+    runs_dir = tmp_path / "runs"
+    workspace = runs_dir / "run-123" / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setenv("MINIFLOW_RUNS_DIR", str(runs_dir))
+    monkeypatch.setenv("MINIFLOW_HOST_RUNS_DIR", "/host/project/runs")
+
+    ex = DockerExecutor(workspace=str(workspace))
+    assert ex._host_workspace_path() == "/host/project/runs/run-123/workspace"
+
+
+def test_host_workspace_path_defaults_to_resolved_path(monkeypatch, tmp_path):
+    workspace = tmp_path / "runs" / "run-123" / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.delenv("MINIFLOW_HOST_RUNS_DIR", raising=False)
+
+    ex = DockerExecutor(workspace=str(workspace))
+    assert ex._host_workspace_path() == str(workspace.resolve())
+
+
 @needs_docker
 def test_success_captures_stdout(ex):
     r = ex.run("alpine:3.20", ["echo", "hello"])
