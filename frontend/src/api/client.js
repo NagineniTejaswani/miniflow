@@ -1,3 +1,7 @@
+import { createMockApi } from "../demo/mockApi.js";
+
+export const IS_DEMO = import.meta.env.VITE_DEMO_MODE === "true";
+
 // FastAPI sends errors in a few shapes; turn them all into one readable string.
 function messageFrom(body, status) {
     const detail = body && body.detail;
@@ -50,7 +54,7 @@ function query(params) {
     return text ? `?${text}` : "";
 }
 
-export const api = {
+const liveApi = {
     dashboard: () => request("GET", "/dashboard"),
     listRuns: (params = {}) => request("GET", `/runs${query(params)}`),
     getRun: (runId) => request("GET", `/runs/${runId}`),
@@ -78,6 +82,8 @@ export class ApiError extends Error {
         this.errors = errors; // every problem the gate found (may be empty)
     }
 }
+
+export const api = IS_DEMO ? createMockApi(ApiError) : liveApi;
 
 function errorsFrom(body) {
     const detail = body && body.detail;

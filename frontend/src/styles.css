@@ -1607,3 +1607,21 @@ summary {
         transition-duration: 0.01ms !important;
     }
 }
+
+
+.demo-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 24px;
+    background: var(--status-retrying-bg);
+    border-bottom: 1px solid var(--status-retrying-border);
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.demo-banner strong {
+    color: var(--status-retrying);
+}

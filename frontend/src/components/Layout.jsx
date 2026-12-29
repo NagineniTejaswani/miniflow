@@ -144,6 +144,21 @@ export default function Layout() {
                     </button>
                 </header>
 
+                {import.meta.env.VITE_DEMO_MODE === "true" && (
+                    <div className="demo-banner" role="status">
+                        <span>
+                            <strong>Simulated Demo Mode</strong> — Interactive GitHub Pages preview using mock data (no live Docker/FastAPI backend).
+                        </span>
+                        <a
+                            href="https://github.com/NagineniTejaswani/miniflow#docker-compose-quick-start-full-ui--engine"
+                            target="_blank"
+                            rel="noreferrer"
+                        >
+                            Run locally with Docker Compose
+                        </a>
+                    </div>
+                )}
+
                 <main className="page">
                     <Outlet />
                 </main>
